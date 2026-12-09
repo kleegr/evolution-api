@@ -58,10 +58,10 @@ case "$MODE" in
     echo "Inspect only. Nothing changed." ;;
   go)
     probe() { # $1 = container id. Prints: <baileys version> <status-ack 0/1> <forward refs>
-      docker exec "$1" sh -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); echo "$v $a $f"' 2>/dev/null || echo "? 0 0"
+      docker exec "$1" sh -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); g=$(grep -c __kleegrGroupBackoff dist/main.js 2>/dev/null); echo "$v $a $f ${g:-0}"' 2>/dev/null || echo "? 0 0 0"
     }
     probe_image() { # $1 = image
-      docker run --rm --entrypoint sh "$1" -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); echo "$v $a $f"' 2>/dev/null || echo "? 0 0"
+      docker run --rm --entrypoint sh "$1" -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); g=$(grep -c __kleegrGroupBackoff dist/main.js 2>/dev/null); echo "$v $a $f ${g:-0}"' 2>/dev/null || echo "? 0 0 0"
     }
     connected() { # $1 = container id. Prints how many WhatsApp numbers are connected ("x" if the API does not answer)
       docker exec "$1" node -e 'fetch("http://localhost:8080/instance/fetchInstances",{headers:{apikey:process.env.AUTHENTICATION_API_KEY}}).then(r=>r.json()).then(j=>{const a=Array.isArray(j)?j:(j.response||j.instances||[]);console.log(a.filter(i=>(i.connectionStatus||(i.instance&&i.instance.state)||"")==="open").length)}).catch(()=>console.log("x"))' 2>/dev/null || echo x
@@ -70,13 +70,13 @@ case "$MODE" in
       cp "$FILE.before-kleegr" "$FILE"; $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || true
       echo "RESULT: something was off ($1). The old version is back on. Nothing else changed."; exit 1
     }
-    read -r OV OA OF <<< "$(probe "$CID")"
+    read -r OV OA OF OG <<< "$(probe "$CID")"
     BEFORE=$(connected "$CID")
-    echo "Old version : baileys $OV, status fix $OA, forwarding $OF, connected numbers $BEFORE"
+    echo "Old version : baileys $OV, status fix $OA, group guard $OG, forwarding $OF, connected numbers $BEFORE"
     docker pull -q "$NEW_IMAGE" >/dev/null || { echo "RESULT: could not download the new version. Nothing changed."; exit 1; }
-    read -r NV NA NF <<< "$(probe_image "$NEW_IMAGE")"
-    echo "New version : baileys $NV, status fix $NA, forwarding $NF"
-    if [ "$NV" != "$OV" ] || [ "$NA" -lt "$OA" ] || { [ "$OF" -gt 0 ] && [ "$NF" -eq 0 ]; }; then
+    read -r NV NA NF NG <<< "$(probe_image "$NEW_IMAGE")"
+    echo "New version : baileys $NV, status fix $NA, group guard $NG, forwarding $NF"
+    if [ "$NV" != "$OV" ] || [ "$NA" -lt "$OA" ] || { [ "$OG" -gt 0 ] && [ "$NG" -eq 0 ]; } || { [ "$OF" -gt 0 ] && [ "$NF" -eq 0 ]; }; then
       echo "RESULT: the new version is missing something the old one has. Nothing changed."; exit 1
     fi
     if ! grep -q "$IMAGE" "$FILE"; then echo "RESULT: image line not found. Nothing changed."; exit 1; fi
