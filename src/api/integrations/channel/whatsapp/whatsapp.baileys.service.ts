@@ -704,6 +704,13 @@ export class BaileysStartupService extends ChannelStartupService {
 
     this.eventHandler();
 
+    // kleegr: a status view arrives as a receipt from status@broadcast. Baileys drops
+    // it while statuses are ignored (readStatus off, the default), so read the raw
+    // receipt here. This only reads; Baileys still acks the receipt itself.
+    this.client.ws.on('CB:receipt', (node) => {
+      void this.onStatusReceiptNode(node);
+    });
+
     this.client.ws.on('CB:call', (packet) => {
       console.log('CB:call', packet);
       const payload = { event: 'CB:call', packet: packet };
@@ -3798,6 +3805,34 @@ export class BaileysStartupService extends ChannelStartupService {
         markedChatUnread: false,
         message: ['An error occurred while marked unread the chat. Open a calling.', error.toString()],
       });
+    }
+  }
+
+  // kleegr: raw status-view receipts -> emitStatusView. Skipped when readStatus is on,
+  // because Baileys then emits message-receipt.update for the same view.
+  private async onStatusReceiptNode(node: any) {
+    try {
+      const attrs = node?.attrs || {};
+      if (attrs.from !== 'status@broadcast' || !attrs.participant) return;
+      if (attrs.type !== 'read' && attrs.type !== 'played') return;
+      if (this.localSettings?.readStatus) return;
+      const ids: string[] = attrs.id ? [String(attrs.id)] : [];
+      const list = Array.isArray(node.content) ? node.content.find((c: any) => c?.tag === 'list') : null;
+      if (list && Array.isArray(list.content)) {
+        for (const item of list.content) {
+          if (item?.tag === 'item' && item.attrs?.id) ids.push(String(item.attrs.id));
+        }
+      }
+      const t = Number(attrs.t);
+      const readTimestamp = Number.isFinite(t) && t > 0 ? t : Math.floor(Date.now() / 1000);
+      for (const id of [...new Set(ids)]) {
+        await this.emitStatusView({
+          key: { remoteJid: 'status@broadcast', id, fromMe: true },
+          receipt: { userJid: attrs.participant, readTimestamp },
+        } as any);
+      }
+    } catch (error) {
+      this.logger.error(['status receipt read failed', error?.toString()]);
     }
   }
 
