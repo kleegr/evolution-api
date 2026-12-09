@@ -1,5 +1,6 @@
 import { InstanceDto } from '@api/dto/instance.dto';
 import {
+  ForwardMessageDto,
   SendAudioDto,
   SendButtonsDto,
   SendContactDto,
@@ -88,6 +89,10 @@ export class SendMessageController {
 
   public async sendContact({ instanceName }: InstanceDto, data: SendContactDto) {
     return await this.waMonitor.waInstances[instanceName].contactMessage(data);
+  }
+
+  public async forwardMessage({ instanceName }: InstanceDto, data: ForwardMessageDto) {
+    return await this.waMonitor.waInstances[instanceName].forwardMessage(data);
   }
 
   public async sendReaction({ instanceName }: InstanceDto, data: SendReactionDto) {

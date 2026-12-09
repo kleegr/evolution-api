@@ -34,6 +34,7 @@ import { HandleLabelDto, LabelDto } from '@api/dto/label.dto';
 import {
   Button,
   ContactMessage,
+  ForwardMessageDto,
   KeyType,
   MediaMessage,
   Options,
@@ -2204,6 +2205,17 @@ export class BaileysStartupService extends ChannelStartupService {
       message['contextInfo'] = contextInfo;
     }
 
+    // kleegr: native forward. Keeps the original message key so the recipient
+    // sees WhatsApp's "Forwarded" label (the generic path below rewrites the key).
+    if (message['__kleegrForward']) {
+      const fwd = message['__kleegrForward'];
+      return await this.client.sendMessage(
+        sender,
+        { forward: { key: fwd.key, message: fwd.message }, force: true, mentions } as unknown as AnyMessageContent,
+        option as unknown as MiscMessageGenerationOptions,
+      );
+    }
+
     if (message['conversation']) {
       return await this.client.sendMessage(
         sender,
@@ -3505,6 +3517,17 @@ export class BaileysStartupService extends ChannelStartupService {
     }
 
     return await this.sendMessageWithTyping(data.number, { ...message }, {});
+  }
+
+  public async forwardMessage(data: ForwardMessageDto) {
+    if (!data.message || typeof data.message !== 'object') {
+      throw new BadRequestException('message is required');
+    }
+    return await this.sendMessageWithTyping(
+      data.number,
+      { __kleegrForward: { key: data.key, message: data.message } },
+      { delay: data?.delay, mentionsEveryOne: data?.mentionsEveryOne, mentioned: data?.mentioned },
+    );
   }
 
   public async reactionMessage(data: SendReactionDto) {

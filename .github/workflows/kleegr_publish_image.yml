@@ -1,0 +1,41 @@
+name: Kleegr - build server image
+
+# Builds Kleegr's own Evolution server image and stores it privately under
+# the kleegr GitHub org (ghcr.io/kleegr/evolution-api). Building does not
+# touch the live WhatsApp server; switching the server is a separate step.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "kleegr-*"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/kleegr/evolution-api
+          tags: |
+            type=ref,event=tag
+            type=sha,prefix=kleegr-
+      - uses: docker/build-push-action@v6
+        with:
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
