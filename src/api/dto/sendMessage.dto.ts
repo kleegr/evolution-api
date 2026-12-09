@@ -163,6 +163,11 @@ export class SendContactDto extends Metadata {
   contact: ContactMessage[];
 }
 
+export class ForwardMessageDto extends Metadata {
+  key: proto.IMessageKey;
+  message: proto.IMessage;
+}
+
 export class SendReactionDto {
   key: proto.IMessageKey;
   reaction: string;

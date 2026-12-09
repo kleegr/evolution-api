@@ -100,6 +100,8 @@ export class DeleteMessage {
   fromMe: boolean;
   remoteJid: string;
   participant?: string;
+  /** kleegr: for status@broadcast, who the status was shown to (needed to delete it). */
+  statusJidList?: string[];
 }
 export class Options {
   delay?: number;

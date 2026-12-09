@@ -285,6 +285,30 @@ export const contactMessageSchema: JSONSchema7 = {
   required: ['number', 'contact'],
 };
 
+export const forwardMessageSchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    number: { ...numberDefinition },
+    key: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        remoteJid: { type: 'string' },
+        fromMe: { type: 'boolean', enum: [true, false] },
+        participant: { type: 'string' },
+      },
+      required: ['id', 'remoteJid'],
+      ...isNotEmpty('id', 'remoteJid'),
+    },
+    message: { type: 'object' },
+    delay: { type: 'integer', description: 'Enter a value in milliseconds' },
+    mentionsEveryOne: { type: 'boolean', enum: [true, false] },
+    mentioned: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['number', 'key', 'message'],
+};
+
 export const reactionMessageSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',
