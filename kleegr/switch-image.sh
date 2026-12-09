@@ -4,8 +4,9 @@
 #   switch : back up the compose file, swap the image, restart (curl ... | bash -s switch)
 #   undo   : put the old compose file back and restart       (curl ... | bash -s undo)
 #   inspect: show how the running image was built, change nothing (curl ... | bash -s inspect)
+#   go     : compare, switch, test, and put the old image back by itself if anything is off
 set -euo pipefail
-NEW_IMAGE="ghcr.io/kleegr/evolution-api:kleegr-91f9aeb"
+NEW_IMAGE="ghcr.io/kleegr/evolution-api:kleegr-dced616"
 MODE="${1:-check}"
 if docker compose version >/dev/null 2>&1; then DC="docker compose"; else DC="docker-compose"; fi
 
@@ -33,7 +34,7 @@ case "$MODE" in
   switch)
     if ! grep -q "$IMAGE" "$FILE"; then echo "Image line not found in $FILE. Nothing changed."; exit 1; fi
     docker pull "$NEW_IMAGE"
-    cp -n "$FILE" "$FILE.before-kleegr"
+    [ -f "$FILE.before-kleegr" ] || cp "$FILE" "$FILE.before-kleegr"
     sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
     $DC -f "$FILE" up -d "$SERVICE"
     sleep 20
@@ -55,5 +56,46 @@ case "$MODE" in
     echo "--- inside running container"
     docker exec "$CID" sh -c 'grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json; printf "status-ack patch: "; grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js; printf "forwardMessage refs: "; grep -o forwardMessage -r dist 2>/dev/null | wc -l' 2>&1 | head -6 || true
     echo "Inspect only. Nothing changed." ;;
-  *) echo "Use: check, inspect, switch or undo"; exit 1 ;;
+  go)
+    probe() { # $1 = container id. Prints: <baileys version> <status-ack 0/1> <forward refs>
+      docker exec "$1" sh -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); echo "$v $a $f"' 2>/dev/null || echo "? 0 0"
+    }
+    probe_image() { # $1 = image
+      docker run --rm --entrypoint sh "$1" -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); echo "$v $a $f"' 2>/dev/null || echo "? 0 0"
+    }
+    connected() { # $1 = container id. Prints how many WhatsApp numbers are connected ("x" if the API does not answer)
+      docker exec "$1" node -e 'fetch("http://localhost:8080/instance/fetchInstances",{headers:{apikey:process.env.AUTHENTICATION_API_KEY}}).then(r=>r.json()).then(j=>{const a=Array.isArray(j)?j:(j.response||j.instances||[]);console.log(a.filter(i=>(i.connectionStatus||(i.instance&&i.instance.state)||"")==="open").length)}).catch(()=>console.log("x"))' 2>/dev/null || echo x
+    }
+    put_back() {
+      cp "$FILE.before-kleegr" "$FILE"; $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || true
+      echo "RESULT: something was off ($1). The old version is back on. Nothing else changed."; exit 1
+    }
+    read -r OV OA OF <<< "$(probe "$CID")"
+    BEFORE=$(connected "$CID")
+    echo "Old version : baileys $OV, status fix $OA, forwarding $OF, connected numbers $BEFORE"
+    docker pull -q "$NEW_IMAGE" >/dev/null || { echo "RESULT: could not download the new version. Nothing changed."; exit 1; }
+    read -r NV NA NF <<< "$(probe_image "$NEW_IMAGE")"
+    echo "New version : baileys $NV, status fix $NA, forwarding $NF"
+    if [ "$NV" != "$OV" ] || [ "$NA" -lt "$OA" ] || { [ "$OF" -gt 0 ] && [ "$NF" -eq 0 ]; }; then
+      echo "RESULT: the new version is missing something the old one has. Nothing changed."; exit 1
+    fi
+    if ! grep -q "$IMAGE" "$FILE"; then echo "RESULT: image line not found. Nothing changed."; exit 1; fi
+    [ -f "$FILE.before-kleegr" ] || cp "$FILE" "$FILE.before-kleegr"
+    sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
+    $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || put_back "it would not start"
+    NOW=x
+    for i in $(seq 1 24); do
+      sleep 10
+      NCID=$(docker ps -q --filter "name=^/${NAME}$")
+      [ -n "$NCID" ] || continue
+      NOW=$(connected "$NCID")
+      [ "$NOW" != x ] && [ "$BEFORE" != x ] && [ "$NOW" -ge "$BEFORE" ] && break
+      [ "$NOW" != x ] && [ "$BEFORE" = x ] && break
+    done
+    NCID=$(docker ps -q --filter "name=^/${NAME}$")
+    [ -n "$NCID" ] || put_back "it stopped running"
+    [ "$NOW" != x ] || put_back "it did not answer"
+    if [ "$BEFORE" != x ] && [ "$NOW" -lt "$BEFORE" ]; then put_back "only $NOW of $BEFORE numbers reconnected"; fi
+    echo "RESULT: switched. Connected numbers $NOW (was $BEFORE). All good." ;;
+  *) echo "Use: check, inspect, go, switch or undo"; exit 1 ;;
 esac
