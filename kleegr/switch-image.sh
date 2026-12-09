@@ -6,7 +6,7 @@
 #   inspect: show how the running image was built, change nothing (curl ... | bash -s inspect)
 #   go     : compare, switch, test, and put the old image back by itself if anything is off
 set -euo pipefail
-NEW_IMAGE="ghcr.io/kleegr/evolution-api:kleegr-dced616"
+NEW_IMAGE="ghcr.io/kleegr/evolution-api:kleegr-9f27717"
 MODE="${1:-check}"
 if docker compose version >/dev/null 2>&1; then DC="docker compose"; else DC="docker-compose"; fi
 
