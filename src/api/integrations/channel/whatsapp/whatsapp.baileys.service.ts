@@ -1929,6 +1929,16 @@ export class BaileysStartupService extends ChannelStartupService {
               const remotesJidMap: Record<string, number> = {};
 
               for (const event of payload) {
+                // kleegr: someone viewed one of our statuses. Baileys reports it as a
+                // receipt on status@broadcast; upstream drops it. Pass it on as a
+                // messages.update webhook flagged statusView so the app can show
+                // "seen by". Not counted as a chat read.
+                if (event.key?.remoteJid === 'status@broadcast') {
+                  if (event.key?.fromMe !== false && typeof event.receipt?.readTimestamp === 'number') {
+                    await this.emitStatusView(event);
+                  }
+                  continue;
+                }
                 if (typeof event.key.remoteJid === 'string' && typeof event.receipt.readTimestamp === 'number') {
                   remotesJidMap[event.key.remoteJid] = event.receipt.readTimestamp;
                 }
@@ -3768,9 +3778,47 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  // kleegr: one status view -> messages.update webhook with statusView: true.
+  private async emitStatusView(event: MessageUserReceiptUpdate) {
+    try {
+      let viewer = event.receipt?.userJid as string | undefined;
+      if (!viewer) return;
+      const viewerLid = viewer.endsWith('@lid') ? viewer : undefined;
+      if (viewerLid) {
+        try {
+          const pn = await this.client.signalRepository.lidMapping.getPNForLID(viewerLid);
+          if (pn) viewer = pn;
+        } catch {
+          /* keep the lid */
+        }
+      }
+      viewer = jidNormalizedUser(viewer);
+      this.sendDataWebhook(Events.MESSAGES_UPDATE, {
+        keyId: event.key.id,
+        remoteJid: 'status@broadcast',
+        fromMe: true,
+        participant: viewer,
+        participantLid: viewerLid,
+        status: 'READ',
+        statusView: true,
+        viewedAt: event.receipt.readTimestamp,
+        instanceId: this.instanceId,
+      });
+    } catch (error) {
+      this.logger.error(['status view webhook failed', error?.toString()]);
+    }
+  }
+
   public async deleteMessage(del: DeleteMessage) {
     try {
-      const response = await this.client.sendMessage(del.remoteJid, { delete: del });
+      // kleegr: deleting a status must go to the same people it was shown to,
+      // or WhatsApp has nobody to send the delete to. Callers pass the list.
+      const { statusJidList, ...key } = del;
+      const options =
+        key.remoteJid === 'status@broadcast' && Array.isArray(statusJidList) && statusJidList.length
+          ? ({ statusJidList } as unknown as MiscMessageGenerationOptions)
+          : undefined;
+      const response = await this.client.sendMessage(key.remoteJid, { delete: key }, options);
       if (response) {
         const messageId = response.message?.protocolMessage?.key?.id;
         if (messageId) {
