@@ -15,6 +15,12 @@ COPY ./tsup.config.ts ./
 
 RUN npm ci --silent
 
+# Kleegr: answer WhatsApp "status" stanzas (live and offline) so the phone
+# stops resending them. Same patch the old server image carried (b230c37).
+COPY ./kleegr/patch-baileys-status-ack.cjs ./kleegr/test-baileys-status-ack.cjs ./kleegr/
+RUN node ./kleegr/patch-baileys-status-ack.cjs /evolution/node_modules/baileys && \
+    node ./kleegr/test-baileys-status-ack.cjs /evolution/node_modules/baileys/lib/Socket/messages-recv.js
+
 COPY ./src ./src
 COPY ./public ./public
 COPY ./prisma ./prisma
