@@ -6,7 +6,7 @@
 #   inspect: show how the running image was built, change nothing (curl ... | bash -s inspect)
 #   go     : compare, switch, test, and put the old image back by itself if anything is off
 set -euo pipefail
-NEW_IMAGE="ghcr.io/kleegr/evolution-api:kleegr-9f27717"
+NEW_IMAGE="ghcr.io/kleegr/evolution-api:kleegr-e0e9eb4"
 MODE="${1:-check}"
 if docker compose version >/dev/null 2>&1; then DC="docker compose"; else DC="docker-compose"; fi
 
@@ -66,8 +66,10 @@ case "$MODE" in
     connected() { # $1 = container id. Prints how many WhatsApp numbers are connected ("x" if the API does not answer)
       docker exec "$1" node -e 'fetch("http://localhost:8080/instance/fetchInstances",{headers:{apikey:process.env.AUTHENTICATION_API_KEY}}).then(r=>r.json()).then(j=>{const a=Array.isArray(j)?j:(j.response||j.instances||[]);console.log(a.filter(i=>(i.connectionStatus||(i.instance&&i.instance.state)||"")==="open").length)}).catch(()=>console.log("x"))' 2>/dev/null || echo x
     }
+    # Put back exactly what runs now (not the original pre-Kleegr file, kept separately in .before-kleegr).
+    BACKUP="$FILE.before-update"
     put_back() {
-      cp "$FILE.before-kleegr" "$FILE"; $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || true
+      cp "$BACKUP" "$FILE"; $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || true
       echo "RESULT: something was off ($1). The old version is back on. Nothing else changed."; exit 1
     }
     read -r OV OA OF OG <<< "$(probe "$CID")"
@@ -80,7 +82,9 @@ case "$MODE" in
       echo "RESULT: the new version is missing something the old one has. Nothing changed."; exit 1
     fi
     if ! grep -q "$IMAGE" "$FILE"; then echo "RESULT: image line not found. Nothing changed."; exit 1; fi
+    if [ "$IMAGE" = "$NEW_IMAGE" ]; then echo "RESULT: already on the new version. Nothing changed."; exit 0; fi
     [ -f "$FILE.before-kleegr" ] || cp "$FILE" "$FILE.before-kleegr"
+    cp "$FILE" "$BACKUP"
     sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
     $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || put_back "it would not start"
     NOW=x
