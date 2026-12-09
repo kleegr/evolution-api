@@ -4355,22 +4355,77 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   // Group
+  // Kleegr: group metadata refresh guard (same behaviour as the old server's
+  // evolution-group-backoff patch, kleegr/Whatsapp cffe52d). One refresh per
+  // group at a time; a failed group waits 30s; a WhatsApp rate limit pauses all
+  // refreshes on this connection (1, 2, 4, 8, 15 min) and serves cached data.
+  private __kleegrGroupBackoff: {
+    groups: Map<string, { until: number; pending: Promise<any> | null }>;
+    until: number;
+    failures: number;
+  } = { groups: new Map(), until: 0, failures: 0 };
+
   private async updateGroupMetadataCache(groupJid: string) {
-    try {
-      const meta = await this.client.groupMetadata(groupJid);
-
-      const cacheConf = this.configService.get<CacheConf>('CACHE');
-
-      if ((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED) {
-        this.logger.verbose(`Updating cache for group: ${groupJid}`);
-        await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
+    const state = this.__kleegrGroupBackoff;
+    const now = Date.now();
+    let entry = state.groups.get(groupJid);
+    if (entry?.pending) return entry.pending;
+    const fallback = async () => {
+      try {
+        return (await groupMetadataCache.get(groupJid))?.data || null;
+      } catch {
+        return null;
       }
-
-      return meta;
-    } catch (error) {
-      this.logger.error(error);
-      return null;
+    };
+    if (now < state.until || now < (entry?.until || 0)) return fallback();
+    if (!entry) {
+      if (state.groups.size >= 1000) {
+        for (const [key, value] of state.groups) {
+          if (!value.pending && value.until <= now) state.groups.delete(key);
+        }
+      }
+      if (state.groups.size >= 1000) return fallback();
+      entry = { until: 0, pending: null };
+      state.groups.set(groupJid, entry);
     }
+    const current = entry;
+    current.pending = (async () => {
+      try {
+        const meta = await this.client.groupMetadata(groupJid);
+
+        const cacheConf = this.configService.get<CacheConf>('CACHE');
+
+        if ((cacheConf?.REDIS?.ENABLED && cacheConf?.REDIS?.URI !== '') || cacheConf?.LOCAL?.ENABLED) {
+          this.logger.verbose(`Updating cache for group: ${groupJid}`);
+          try {
+            await groupMetadataCache.set(groupJid, { timestamp: Date.now(), data: meta });
+          } catch {
+            this.logger.warn('Group metadata cache write failed');
+          }
+        }
+        current.until = 0;
+        // An overlapping successful call must not cancel another call's cooldown.
+        if (Date.now() >= state.until) state.failures = 0;
+        return meta;
+      } catch (error) {
+        const limited =
+          error?.message?.includes('rate-overlimit') || error?.output?.statusCode === 429 || error?.data === 429;
+        current.until = Date.now() + 30000;
+        if (limited) {
+          state.failures = Math.min(state.failures + 1, 5);
+          state.until = Math.max(state.until, Date.now() + Math.min(60000 * 2 ** (state.failures - 1), 900000));
+        }
+        this.logger.warn(
+          limited
+            ? 'Group metadata rate limited; refresh cooldown applied'
+            : 'Group metadata refresh failed; retry cooldown applied',
+        );
+        return fallback();
+      } finally {
+        current.pending = null;
+      }
+    })();
+    return current.pending;
   }
 
   private getGroupMetadataCache = async (groupJid: string) => {

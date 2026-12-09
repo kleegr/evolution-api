@@ -22,6 +22,10 @@ RUN node ./kleegr/patch-baileys-status-ack.cjs /evolution/node_modules/baileys &
     node ./kleegr/test-baileys-status-ack.cjs /evolution/node_modules/baileys/lib/Socket/messages-recv.js
 
 COPY ./src ./src
+
+# Kleegr: check the group refresh guard (old server's group-backoff patch) before building.
+COPY ./kleegr/test-group-backoff.cjs ./kleegr/
+RUN node ./kleegr/test-group-backoff.cjs
 COPY ./public ./public
 COPY ./prisma ./prisma
 COPY ./manager ./manager
