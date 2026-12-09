@@ -126,6 +126,7 @@ export const deleteMessageSchema: JSONSchema7 = {
     fromMe: { type: 'boolean', enum: [true, false] },
     remoteJid: { type: 'string' },
     participant: { type: 'string' },
+    statusJidList: { type: 'array', items: { type: 'string' } },
   },
   required: ['id', 'fromMe', 'remoteJid'],
   ...isNotEmpty('id', 'remoteJid', 'participant'),
