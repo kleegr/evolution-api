@@ -7,6 +7,8 @@ name: Kleegr - build server image
 on:
   workflow_dispatch:
   push:
+    branches:
+      - kleegr-main
     tags:
       - "kleegr-*"
 
@@ -32,6 +34,7 @@ jobs:
           images: ghcr.io/kleegr/evolution-api
           tags: |
             type=ref,event=tag
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/kleegr-main' }}
             type=sha,prefix=kleegr-
       - uses: docker/build-push-action@v6
         with:
