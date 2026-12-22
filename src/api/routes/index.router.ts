@@ -2,11 +2,12 @@ import { authGuard } from '@api/guards/auth.guard';
 import { instanceExistsGuard, instanceLoggedGuard } from '@api/guards/instance.guard';
 import Telemetry from '@api/guards/telemetry.guard';
 import { ChannelRouter } from '@api/integrations/channel/channel.router';
+import { kleegrCallsRouter } from '@api/integrations/channel/whatsapp/voiceCalls/kleegrCalls';
 import { ChatbotRouter } from '@api/integrations/chatbot/chatbot.router';
 import { EventRouter } from '@api/integrations/event/event.router';
 import { StorageRouter } from '@api/integrations/storage/storage.router';
 import { waMonitor } from '@api/server.module';
-import { configService, Database, Facebook } from '@config/env.config';
+import { Auth, configService, Database, Facebook } from '@config/env.config';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { NextFunction, Request, Response, Router } from 'express';
 import fs from 'fs';
@@ -189,6 +190,12 @@ router.get('/assets/*', (req, res) => {
     res.status(404).send('File not found');
   }
 });
+
+// Kleegr: before the telemetry, so nothing about calls leaves this server.
+router.use(
+  '/kleegr-calls',
+  kleegrCallsRouter(() => configService.get<Auth>('AUTHENTICATION').API_KEY.KEY),
+);
 
 router
   .use((req, res, next) => telemetry.collectTelemetry(req, res, next))

@@ -119,7 +119,6 @@ export const useVoiceCallsBaileys = async (
 
   socket.on('sendNode', async (stanza, callback) => {
     try {
-      console.log('sendNode', JSON.stringify(stanza));
       const response = await baileys_sock.sendNode(stanza);
 
       callback(true);
