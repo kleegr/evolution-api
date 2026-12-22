@@ -106,6 +106,13 @@ const tick = (ms = 30) => new Promise((r) => setTimeout(r, ms));
   assert.equal((await post('n1/peer', { lid: LID }))[1].error, 'offline');
   s2.ev.emit('connection.update', { connection: 'open' }); assert.equal((await l.next())[1].open, true);
   assert.equal((await post('n1/peer', { lid: LID }))[0], 200);
+  // A closed connection is told of once, then let go of: also when the phone logged it out itself.
+  s2.ev.emit('connection.update', { connection: 'close' });
+  const [, closed] = await l.next(); assert.deepEqual([closed.open, closed.lid], [false, '800@lid']);
+  const later = await listen('n1'); assert.deepEqual((await later.next())[1].id, ''); later.stop();
+  assert.equal((await post('n1/peer', { lid: LID }))[1].error, 'offline');
+  const s3 = socket(); attachKleegrCalls('n1', s3, about); s3.ev.emit('connection.update', { connection: 'open' });
+  assert.equal((await l.next())[1].open, true); assert.equal((await post('n1/peer', { lid: LID }))[0], 200);
   detachKleegrCalls('n1'); assert.equal((await l.next())[1].open, false);
   // Closing the stream switches the number off again.
   l.stop(); await tick(60); assert.deepEqual(await post('n1/peer', { lid: LID }), [409, { error: 'off' }]);
