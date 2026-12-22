@@ -1,0 +1,39 @@
+# The live server's shape, with made-up everything: only the images are real.
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment: { POSTGRES_USER: evolution, POSTGRES_PASSWORD: rehearsal, POSTGRES_DB: evolution }
+    volumes: [ "pg:/var/lib/postgresql/data" ]
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes: [ "keys:/data" ]
+  whatsapp:
+    image: node:24-alpine
+    command: node /rehearsal/fake-whatsapp.mjs
+    environment: { TLS_KEY: /tls/key.pem, TLS_CERT: /tls/cert.pem, MODULES: /modules }
+    volumes: [ ".:/rehearsal:ro", "${TLS}:/tls:ro", "${MODULES}:/modules:ro" ]
+    ports: [ "127.0.0.1:8081:8081" ]
+    networks: { default: { aliases: [ web.whatsapp.com ] } }
+  evolution-api:
+    container_name: evolution-api
+    image: ghcr.io/kleegr/evolution-api:kleegr-9f27717
+    restart: always
+    depends_on: [ postgres, redis, whatsapp ]
+    ports: [ "127.0.0.1:8080:8080" ]
+    volumes: [ "instances:/evolution/instances", "${TLS}:/tls:ro" ]
+    environment:
+      SERVER_URL: http://localhost:8080
+      AUTHENTICATION_API_KEY: rehearsal
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://evolution:rehearsal@postgres:5432/evolution?schema=evolution_api
+      DATABASE_CONNECTION_CLIENT_NAME: evolution_exchange
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://redis:6379/6
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      CACHE_LOCAL_ENABLED: "false"
+      TELEMETRY_ENABLED: "false"
+      LOG_LEVEL: ERROR,WARN,INFO
+      NODE_EXTRA_CA_CERTS: /tls/cert.pem
+volumes: { pg: {}, keys: {}, instances: {} }

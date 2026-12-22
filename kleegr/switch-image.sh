@@ -4,7 +4,8 @@
 #   switch : back up the compose file, swap the image, restart (curl ... | bash -s switch)
 #   undo   : put the old compose file back and restart       (curl ... | bash -s undo)
 #   inspect: show how the running image was built, change nothing (curl ... | bash -s inspect)
-#   go     : compare, switch, test, and put the old image back by itself if anything is off,
+#   links  : copy what holds the numbers' links to a folder only root can open, change nothing else
+#   go     : make that copy, compare, switch, test, and put the old image back by itself if anything is off,
 #            then keep watching for 30 minutes and still put it back if a number drops
 #   result : what the 30 minutes showed, change nothing
 # The new image is the second word: ... | bash -s go kleegr-<commit>
@@ -35,7 +36,42 @@ cd "$DIR"
 # An earlier watch must not undo what is done from here on.
 stop_watch() { pkill -f "$DIR/kleegr-watch.sh" 2>/dev/null || true; }
 
+# What holds the links: the numbers' rows in Postgres, their keys in Redis, and the instances folder.
+# Message texts stay out of it. The program itself holds nothing, so replacing it leaves the links alone.
+copy_links() { # $1 = container id
+  local cid="$1" to pg rd uri user db project host redis_uri redis_host pass have
+  setting() { docker exec "$cid" printenv "$1" 2>/dev/null || true; }
+  service() { docker ps -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.service=$1" | head -1; }
+  project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$cid")
+  uri=$(setting DATABASE_CONNECTION_URI)
+  [[ "$uri" =~ ^postgres(ql)?://([^:]+):[^@]*@([^:/]+)(:[0-9]+)?/([^?]+) ]] || { echo "The database's address was not understood."; return 1; }
+  user="${BASH_REMATCH[2]}"; host="${BASH_REMATCH[3]}"; db="${BASH_REMATCH[5]}"
+  pg=$(service "$host"); [ -n "$pg" ] || { echo "The database is not on this server ($host)."; return 1; }
+  umask 077
+  to="${KLEEGR_LINKS:-/root}/kleegr-links-$(date -u +%Y%m%d-%H%M%S)"; mkdir -p "$to" && chmod 700 "$to" || return 1
+  docker exec "$pg" pg_dump -U "$user" -d "$db" -Fc --exclude-table-data='*."Message"' --exclude-table-data='*."MessageUpdate"' --exclude-table-data='*."Media"' > "$to/database.dump" || return 1
+  have=$(docker exec -i "$pg" pg_restore -a -t Session -f - < "$to/database.dump" | grep -c '"noiseKey\|noiseKey' || true)
+  local now; now=$(docker exec "$pg" psql -U "$user" -d "$db" -Atc "select count(*) from \"$(docker exec "$pg" psql -U "$user" -d "$db" -Atc "select table_schema from information_schema.tables where table_name='Session' limit 1")\".\"Session\"")
+  [ "$have" -gt 0 ] && [ "$have" = "$now" ] || { echo "The copy holds $have links, the server $now."; return 1; }
+  if [ "$(setting CACHE_REDIS_ENABLED)" = true ]; then
+    redis_uri=$(setting CACHE_REDIS_URI)
+    [[ "$redis_uri" =~ ^redis://(([^:@]*):([^@]*)@)?([^:/]+) ]] || { echo "The key store's address was not understood."; return 1; }
+    pass="${BASH_REMATCH[3]}"; redis_host="${BASH_REMATCH[4]}"
+    rd=$(service "$redis_host"); [ -n "$rd" ] || { echo "The key store is not on this server ($redis_host)."; return 1; }
+    docker exec ${pass:+-e REDISCLI_AUTH="$pass"} "$rd" sh -c 'redis-cli --rdb /tmp/kleegr.rdb >/dev/null 2>&1 && cat /tmp/kleegr.rdb; rm -f /tmp/kleegr.rdb' > "$to/keys.rdb" || return 1
+    [ "$(head -c 5 "$to/keys.rdb")" = REDIS ] || { echo "The keys could not be copied."; return 1; }
+    # Keys that live only in memory would be gone if the key store itself restarted. This update doesn't restart it.
+  elif [ -z "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/evolution/instances"}}kept{{end}}{{end}}' "$cid")" ]; then
+    echo "The keys are inside the program's own container, so replacing it would lose them."; return 1
+  fi
+  docker exec "$cid" tar -C /evolution -cf - instances > "$to/instances.tar" 2>/dev/null || return 1
+  chmod 600 "$to"/*
+  echo "Links copied: $have numbers' links, $(du -sh "$to" | cut -f1), in $to (root only)."
+}
+
 case "$MODE" in
+  links)
+    copy_links "$CID" ;;
   check)
     grep -n "image:" "$FILE"; echo "Check only. Nothing changed." ;;
   switch)
@@ -73,10 +109,14 @@ case "$MODE" in
     calls() { # $1 = container id. Kleegr's calls module: 401 = there and locked, 404 = not in this version
       docker exec "$1" node -e 'fetch("http://localhost:8080/kleegr-calls/x/events").then(r=>console.log(r.status)).catch(()=>console.log("x"))' 2>/dev/null || echo x
     }
-    # Prints the names of the numbers that are connected, one a line; "x" if the API does not answer.
-    connected() { # $1 = container id
-      docker exec "$1" node -e 'fetch("http://localhost:8080/instance/fetchInstances",{headers:{apikey:process.env.AUTHENTICATION_API_KEY},signal:AbortSignal.timeout(8000)}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>{const a=Array.isArray(j)?j:(j.response||j.instances||[]);a.filter(i=>(i.connectionStatus||(i.instance&&i.instance.state)||"")==="open").forEach(i=>console.log(encodeURIComponent(i.name||(i.instance&&i.instance.instanceName)||"?")))}).catch(()=>console.log("x"))' 2>/dev/null || echo x
+    # Every number: its name, whether it is connected right now, and what the server has written down about it.
+    # The written-down state survives a restart, so only the live one says whether a number is back.
+    numbers() { # $1 = container id
+      docker exec "$1" node -e 'const u="http://localhost:"+(process.env.SERVER_PORT||8080)+"/instance/",o=()=>({headers:{apikey:process.env.AUTHENTICATION_API_KEY},signal:AbortSignal.timeout(8000)});(async()=>{const r=await fetch(u+"fetchInstances",o());if(!r.ok)throw 0;const a=await r.json();for(const i of a){const n=encodeURIComponent(i.name);const s=await fetch(u+"connectionState/"+n,o()).then(r=>r.ok?r.json():null).catch(()=>null);console.log(n,(s&&s.instance&&s.instance.state)||"none",i.connectionStatus||"none",(i._count&&i._count.Message)||0)}})().catch(()=>console.log("x"))' 2>/dev/null || echo x
     }
+    # The names of the numbers that are connected right now, one a line; "x" if the server does not answer.
+    connected() { local all; all=$(numbers "$1"); if [ "$all" = x ]; then echo x; else printf '%s\n' "$all" | awk '$2=="open"{print $1}'; fi; }
+    messages() { numbers "$1" | awk '{n+=$4}END{print n+0}'; }
     howmany() { printf '%s' "$1" | grep -c . || true; }
     # Numbers that were connected before and are not now. A count alone would hide one that dropped while another was linked.
     missing() { comm -23 <(printf '%s\n' "$1" | sort -u | grep .) <(printf '%s\n' "$2" | sort -u | grep .) || true; }
@@ -88,7 +128,7 @@ case "$MODE" in
       # The old image is still on this server, so this needs no download.
       $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || true
       local cid on left="?"
-      for _ in $(seq 1 24); do
+      for _ in $(seq 1 30); do
         sleep "$STEP"
         cid=$(now_running); [ -n "$cid" ] || continue
         on=$(connected "$cid"); [ "$on" != x ] || continue
@@ -126,15 +166,21 @@ case "$MODE" in
         done <<< "$BEFORE"
       done
       local total=0 n; for n in "${drops[@]}"; do total=$((total + n)); done
-      echo "RESULT: watched for 30 minutes. All $(howmany "$BEFORE") numbers are on the new version, short drops in that time: $total."
+      echo "RESULT: watched for 30 minutes. All $(howmany "$BEFORE") numbers are on the new version, short drops in that time: $total. New messages: $(($(messages "$cid") - MESSAGES))."
     }
     STEP="${KLEEGR_STEP:-10}"; EVERY="${KLEEGR_EVERY:-20}"; CHECKS=90
     read -r OV OA OF OG <<< "$(probe "$CID")"
+    LIST=$(numbers "$CID")
     BEFORE=$(connected "$CID")
     echo "Old version : baileys $OV, status fix $OA, group guard $OG, forwarding $OF, connected numbers $(howmany "$BEFORE")"
     # With no list from before there is nothing to compare with afterwards.
     [ "$BEFORE" != x ] || { echo "RESULT: the server does not say which numbers are connected. Nothing changed."; exit 1; }
-    docker pull -q "$NEW_IMAGE" >/dev/null || { echo "RESULT: could not download the new version. Nothing changed."; exit 1; }
+    echo "Every number, whether it is connected now, and its written-down state:"
+    printf '%s\n' "$LIST" | awk '{printf "  %-40s %-11s %s\n",$1,$2,$3}'
+    # At a start the server only connects numbers that are written down as connected.
+    SKIPPED=$(printf '%s\n' "$LIST" | awk '$2=="open" && $3!="open" && $3!="connecting"{print $1}')
+    [ -z "$SKIPPED" ] || { echo "RESULT: $(howmany "$SKIPPED") connected numbers would not come back by themselves. Nothing changed."; exit 1; }
+    docker image inspect "$NEW_IMAGE" >/dev/null 2>&1 || docker pull -q "$NEW_IMAGE" >/dev/null || { echo "RESULT: could not download the new version. Nothing changed."; exit 1; }
     read -r NV NA NF NG <<< "$(probe_image "$NEW_IMAGE")"
     echo "New version : baileys $NV, status fix $NA, group guard $NG, forwarding $NF"
     if [ "$NV" != "$OV" ] || [ "$NA" -lt "$OA" ] || { [ "$OG" -gt 0 ] && [ "$NG" -eq 0 ]; } || { [ "$OF" -gt 0 ] && [ "$NF" -eq 0 ]; }; then
@@ -143,11 +189,13 @@ case "$MODE" in
     if ! grep -q "$IMAGE" "$FILE"; then echo "RESULT: image line not found. Nothing changed."; exit 1; fi
     if [ "$IMAGE" = "$NEW_IMAGE" ]; then echo "RESULT: already on the new version. Nothing changed."; exit 0; fi
     [ -f "$FILE.before-kleegr" ] || cp "$FILE" "$FILE.before-kleegr"
+    copy_links "$CID" || { echo "RESULT: the links could not be copied, so nothing was changed."; exit 1; }
+    MESSAGES=$(messages "$CID")
     stop_watch; cp "$FILE" "$BACKUP"
     sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
     $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || put_back "it would not start"
     NOW=x; OFF="$BEFORE"
-    for i in $(seq 1 24); do
+    for i in $(seq 1 30); do # 5 minutes
       sleep "$STEP"
       NCID=$(now_running)
       [ -n "$NCID" ] || continue
@@ -164,13 +212,13 @@ case "$MODE" in
     [ "$C" = 401 ] || put_back "the calls module answered $C"
     WATCH="$DIR/kleegr-watch.sh"
     { echo '#!/usr/bin/env bash'; echo 'set -uo pipefail'
-      declare -p DC FILE BACKUP SERVICE NAME BEFORE STEP EVERY CHECKS
-      declare -f connected howmany missing now_running put_back keep_watch
+      declare -p DC FILE BACKUP SERVICE NAME BEFORE STEP EVERY CHECKS MESSAGES
+      declare -f numbers connected messages howmany missing now_running put_back keep_watch
       echo keep_watch; } > "$WATCH"
     nohup setsid bash "$WATCH" > "$DIR/kleegr-watch.log" 2>&1 < /dev/null &
     echo "RESULT: switched. All $(howmany "$BEFORE") numbers reconnected. Watching for 30 more minutes by itself." ;;
   result)
     echo "Image now : $IMAGE"; cat "$DIR/kleegr-watch.log" 2>/dev/null || true
     if pgrep -f "$DIR/kleegr-watch.sh" >/dev/null; then echo "Still watching."; fi ;;
-  *) echo "Use: check, inspect, go, result, switch or undo"; exit 1 ;;
+  *) echo "Use: check, inspect, links, go, result, switch or undo"; exit 1 ;;
 esac

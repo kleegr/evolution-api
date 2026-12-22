@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# The whole update, with the real old and new programs, a real database and key store, and a made-up WhatsApp:
+# old -> new -> old -> new with numbers that drop -> old by itself -> a lost link from the copy.
+# usage: rehearse.sh <old image> <new image>    needs docker, node and MODULES (a node_modules with baileys and ws)
+set -euo pipefail
+OLD="$1"; NEW="$2"; cd "$(dirname "$0")"; SWITCH="$PWD/../switch-image.sh"
+export TLS=${TLS:-$(mktemp -d)} MODULES KLEEGR_LINKS=${KLEEGR_LINKS:-$(mktemp -d)} KLEEGR_EVERY=2 KLEEGR_STEP=5
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$TLS/key.pem" -out "$TLS/cert.pem" -subj /CN=web.whatsapp.com -addext "subjectAltName=DNS:web.whatsapp.com" 2>/dev/null
+chmod 644 "$TLS"/*
+sed -i "s#image: ghcr.io/kleegr/evolution-api:.*#image: $OLD#" docker-compose.yaml
+say() { echo; echo "=== $*"; }
+fail() { echo "FAIL  $*"; docker compose logs --tail 60 evolution-api; exit 1; }
+ok() { echo "PASS  $*"; }
+seen() { curl -s localhost:8081/seen; }
+links() { seen | jq -r '.[]|[.number,.link,.device]|@tsv'; }
+running() { docker inspect -f '{{.Config.Image}}' evolution-api; }
+sql() { docker compose exec -T postgres psql -U evolution -d evolution -Atc "SET search_path TO evolution_api; $1" | grep -v ^SET; }
+stored() { sql 'select i.name, i."connectionStatus", md5(s.creds::jsonb #>> '"'{}'"') from "Instance" i left join "Session" s on s."sessionId"=i.id order by 1'; }
+schema() { docker compose exec -T postgres pg_dump -U evolution -d evolution -s | grep -v '^\\\(un\)\?restrict' | md5sum; sql 'select migration_name from _prisma_migrations order by 1' | md5sum; }
+chats() { for id in $(sql 'select id from "Instance" order by name'); do docker compose exec -T redis redis-cli -n 6 HGETALL "evolution:instance:$id" | grep -A1 '^session-912' ; done | md5sum; }
+wait_for() { for _ in $(seq 1 90); do [ "$(links | wc -l)" = "$1" ] && return 0; sleep 1; done; return 1; }
+up() { for _ in $(seq 1 90); do curl -sf -H 'apikey: rehearsal' localhost:8080/instance/fetchInstances >/dev/null && return 0; sleep 1; done; return 1; }
+
+say "The old version, with five numbers: four connected, one down since long ago"
+docker compose up -d; up || fail "the old version doesn't start"
+node seed.mjs; docker compose restart evolution-api >/dev/null 2>&1
+wait_for 4 || fail "the old version doesn't connect the stored links: $(seen)"
+LINKS=$(links); SCHEMA=$(schema); CHATS=$(chats); STORED=$(stored | cut -d'|' -f1,2); LOGINS=$(seen | jq 'map(.logins)|add')
+echo "$LINKS" | cut -c1-40; ok "four numbers are on, each with its own link"
+
+say "Old to new"
+bash "$SWITCH" go "${NEW##*:}" | tee /tmp/go.txt
+grep -q "All 4 numbers reconnected" /tmp/go.txt || fail "the switch didn't say all is back"
+[ "$(running)" = "$NEW" ] || fail "the new version isn't running"
+[ "$(links)" = "$LINKS" ] || fail "other links than before"
+[ "$(seen | jq 'map(.logins)|add')" -gt "$LOGINS" ] || fail "nobody signed in again, so nothing was proven"
+[ "$(schema)" = "$SCHEMA" ] || fail "the database's shape changed"
+[ "$(chats)" = "$CHATS" ] || fail "the chats' keys changed"
+[ "$(stored | cut -d'|' -f1,2)" = "$STORED" ] || fail "the written-down states changed: $(stored)"
+[ "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/kleegr-calls/one/events)" = 401 ] || fail "calls aren't locked"
+ok "the same four links are back, the database has the same shape, chats' keys are untouched, calls are off"
+
+say "The 30-minute watch, sped up"
+DIR=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' evolution-api)
+for _ in $(seq 1 240); do grep -q RESULT "$DIR/kleegr-watch.log" 2>/dev/null && break; sleep 1; done
+cat "$DIR/kleegr-watch.log"; grep -q "watched for 30 minutes" "$DIR/kleegr-watch.log" || fail "the watch"
+ok "the watch ends well"
+
+say "New back to old, by hand"
+cp docker-compose.yaml.before-update docker-compose.yaml; docker compose up -d evolution-api >/dev/null 2>&1
+[ "$(running)" = "$OLD" ] || fail "the old version isn't running"; up; wait_for 4 || fail "the old version can't read what the new one left: $(seen)"
+[ "$(links)" = "$LINKS" ] || fail "other links than before"
+[ "$(schema)" = "$SCHEMA" ] && [ "$(chats)" = "$CHATS" ] || fail "the stored data changed"
+ok "the old version reads everything the new one left behind"
+
+say "To new again, and one number stays away: the old version must come back by itself"
+bash "$SWITCH" go "${NEW##*:}" | tail -1
+curl -s "localhost:8081/remove?number=15550000003" >/dev/null
+for _ in $(seq 1 240); do grep -q RESULT "$DIR/kleegr-watch.log" 2>/dev/null && break; sleep 1; done
+cat "$DIR/kleegr-watch.log"; grep -q "a number stayed off" "$DIR/kleegr-watch.log" || fail "the watch saw nothing"
+[ "$(running)" = "$OLD" ] || fail "the old version isn't back"
+ok "the old version came back by itself"
+
+say "WhatsApp can't be reached during the switch: it must go back, and the numbers must return"
+curl -s "localhost:8081/down?is=0" >/dev/null; up
+( while [ "$(running 2>/dev/null)" != "$NEW" ]; do sleep 0.2; done; curl -s "localhost:8081/down?is=1" >/dev/null
+  while [ "$(running 2>/dev/null)" != "$OLD" ]; do sleep 0.5; done; curl -s "localhost:8081/down?is=0" >/dev/null ) &
+KLEEGR_STEP=1 bash "$SWITCH" go "${NEW##*:}" | tee /tmp/go.txt || true
+grep -q "The old version is back on" /tmp/go.txt || fail "it didn't go back"
+[ "$(running)" = "$OLD" ] || fail "the old version isn't running"; wait_for 3 || fail "the others didn't return: $(seen)"
+ok "it went back within the time limit and the numbers returned"
+
+say "A link that got lost comes back from the copy"
+COPY=$(ls -d "$KLEEGR_LINKS"/kleegr-links-* | head -1); ls -l "$COPY"
+[ "$(stat -c %a "$COPY")" = 700 ] && [ -z "$(find "$COPY" -type f ! -perm 600)" ] || fail "others can read the copy"
+docker compose stop evolution-api >/dev/null 2>&1
+sql "delete from \"Session\" where \"sessionId\"=(select id from \"Instance\" where name='one')" || true
+docker compose exec -T postgres pg_restore -a -t Session -f - < "$COPY/database.dump" | grep "^COPY\|noiseKey\|^\\\\\\." > /tmp/rows.sql
+{ echo 'SET search_path TO evolution_api; CREATE TEMP TABLE back (LIKE "Session"); '; sed 's/^COPY [^(]*/COPY back /' /tmp/rows.sql; echo 'INSERT INTO "Session" SELECT * FROM back ON CONFLICT DO NOTHING;'; } | docker compose exec -T postgres psql -U evolution -d evolution -v ON_ERROR_STOP=1 -q
+docker compose start evolution-api >/dev/null 2>&1; up; wait_for 3 || fail "the copy doesn't bring the link back: $(seen)"
+[ "$(links | head -1)" = "$(echo "$LINKS" | head -1)" ] || fail "another link than before"
+ok "the copy brings a lost link back, with no new scan"
+echo; echo "ALL PASSED"
