@@ -1,0 +1,35 @@
+name: Kleegr - check
+
+# Types, style, build and Kleegr's own tests. Publishes nothing and doesn't
+# touch the live WhatsApp server.
+
+on:
+  push:
+    branches:
+      - "feat/kleegr-**"
+  pull_request:
+    branches:
+      - kleegr-main
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint:check
+      - run: npm run db:generate
+        env:
+          DATABASE_PROVIDER: postgresql
+      - run: npm run build
+      - run: node kleegr/test-group-backoff.cjs && node kleegr/test-status-receipt.cjs && node kleegr/test-calls.cjs
