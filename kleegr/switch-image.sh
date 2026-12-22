@@ -8,6 +8,7 @@
 #   go     : make that copy, compare, switch, test, and put the old image back by itself if anything is off,
 #            then keep watching for 30 minutes and still put it back if a number drops
 #   result : what the 30 minutes showed, change nothing
+#   look   : what go would start from (every number, its state, free disk space), change nothing
 # The new image is the second word: ... | bash -s go kleegr-<commit>
 set -euo pipefail
 MODE="${1:-check}"
@@ -99,7 +100,7 @@ case "$MODE" in
     echo "--- inside running container"
     docker exec "$CID" sh -c 'grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json; printf "status-ack patch: "; grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js; printf "forwardMessage refs: "; grep -o forwardMessage -r dist 2>/dev/null | wc -l' 2>&1 | head -6 || true
     echo "Inspect only. Nothing changed." ;;
-  go)
+  go|look)
     probe() { # $1 = container id. Prints: <baileys version> <status-ack 0/1> <forward refs>
       docker exec "$1" sh -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); g=$(grep -c __kleegrGroupBackoff dist/main.js 2>/dev/null); echo "$v $a $f ${g:-0}"' 2>/dev/null || echo "? 0 0 0"
     }
@@ -177,9 +178,14 @@ case "$MODE" in
     [ "$BEFORE" != x ] || { echo "RESULT: the server does not say which numbers are connected. Nothing changed."; exit 1; }
     echo "Every number, whether it is connected now, and its written-down state:"
     printf '%s\n' "$LIST" | awk '{printf "  %-40s %-11s %s\n",$1,$2,$3}'
+    # A full disk would stop the database for every number. The new version needs about 1.5 GB, with the copy.
+    FREE=$({ df -Pm /var/lib/docker 2>/dev/null || df -Pm /; } | awk 'NR==2{print $4}')
+    echo "Free disk space: $FREE MB"
     # At a start the server only connects numbers that are written down as connected.
     SKIPPED=$(printf '%s\n' "$LIST" | awk '$2=="open" && $3!="open" && $3!="connecting"{print $1}')
     [ -z "$SKIPPED" ] || { echo "RESULT: $(howmany "$SKIPPED") connected numbers would not come back by themselves. Nothing changed."; exit 1; }
+    [ "$FREE" -ge 4000 ] || { echo "RESULT: too little free disk space. Nothing changed."; exit 1; }
+    [ "$MODE" = go ] || { echo "RESULT: looked only. Nothing changed."; exit 0; }
     docker image inspect "$NEW_IMAGE" >/dev/null 2>&1 || docker pull -q "$NEW_IMAGE" >/dev/null || { echo "RESULT: could not download the new version. Nothing changed."; exit 1; }
     read -r NV NA NF NG <<< "$(probe_image "$NEW_IMAGE")"
     echo "New version : baileys $NV, status fix $NA, group guard $NG, forwarding $NF"
@@ -220,5 +226,5 @@ case "$MODE" in
   result)
     echo "Image now : $IMAGE"; cat "$DIR/kleegr-watch.log" 2>/dev/null || true
     if pgrep -f "$DIR/kleegr-watch.sh" >/dev/null; then echo "Still watching."; fi ;;
-  *) echo "Use: check, inspect, links, go, result, switch or undo"; exit 1 ;;
+  *) echo "Use: check, inspect, look, links, go, result, switch or undo"; exit 1 ;;
 esac

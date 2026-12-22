@@ -4,7 +4,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OLD=ghcr.io/kleegr/evolution-api:kleegr-0000001; NEW=kleegr-0000002
 OUT=$(mktemp -d)
-rehearse() { # name, what the new version does, what must be said at once, what the watch must say, image at the end
+rehearse() { # name, what the new version does, what must be said at once, what the watch must say, image at the end, and go or look
   local box; box=$(mktemp -d); mkdir -p "$box/bin" "$box/srv"
   printf 'services:\n  evo:\n    image: %s\n' "$OLD" > "$box/srv/docker-compose.yml"
   echo "$OLD" > "$box/image"; echo 0 > "$box/asked"
@@ -57,14 +57,19 @@ case "$*" in
   *) echo "unexpected: $*" >> "$B/log"; exit 1 ;;
 esac
 FAKE
-  chmod +x "$box/bin/docker"; echo "$2" > "$box/plan"
+  cat > "$box/bin/df" <<'FAKE'
+#!/usr/bin/env bash
+free=30000; [ "$(cat "$(dirname "$0")/../plan")" != full_disk ] || free=900
+printf 'Filesystem 1M-blocks Used Available Capacity Mounted\n/dev/x 80000 1 %s 1%% /\n' "$free"
+FAKE
+  chmod +x "$box"/bin/*; echo "$2" > "$box/plan"
   local said later="" image
-  said=$(PATH="$box/bin:$PATH" KLEEGR_LINKS="$box/links" KLEEGR_STEP=0.02 KLEEGR_EVERY=0.02 bash "$HERE/switch-image.sh" go "$NEW" 2>&1)
+  said=$(PATH="$box/bin:$PATH" KLEEGR_LINKS="$box/links" KLEEGR_STEP=0.02 KLEEGR_EVERY=0.02 bash "$HERE/switch-image.sh" "${6:-go}" "$NEW" 2>&1)
   if [ -n "$4" ]; then
     for _ in $(seq 1 300); do later=$(cat "$box/srv/kleegr-watch.log" 2>/dev/null); [ -n "$later" ] && break; sleep 0.1; done
   fi
   image=$(cat "$box/image")
-  if [[ "$said" == *"$3"* ]] && [[ "$later" == *"$4"* ]] && [[ "$image" == *"$5" ]] && ! grep -qs unexpected "$box/log"; then
+  if [[ "$said" == *"$3"* ]] && [[ "$later" == *"$4"* ]] && [[ "$image" == *"$5" ]] && ! grep -qs unexpected "$box/log" && { [ "${6:-go}" = go ] || { [ ! -e "$box/links" ] && [ ! -e "$box/log" ]; }; }; then
     echo "PASS  $1"
   else
     echo "FAIL  $1"; echo "$said"; echo "watch: $later"; echo "image: $image"; cat "$box/log"
@@ -81,6 +86,8 @@ rehearse "a number drops later and stays off, while another was linked" drops_la
 rehearse "a number keeps dropping" keeps_dropping "All 3 numbers reconnected" "a number kept dropping). The old version is back on" 0000001 > "$OUT/a-number-keeps-dropping" 2>&1 &
 rehearse "it stops answering" silent "All 3 numbers reconnected" "it stopped answering). The old version is back on" 0000001 > "$OUT/it-stops-answering" 2>&1 &
 rehearse "it crashes and restarts" crashes "All 3 numbers reconnected" "it crashed and restarted). The old version is back on" 0000001 > "$OUT/it-crashes-and-restarts" 2>&1 &
+rehearse "too little disk space" full_disk "too little free disk space. Nothing changed" "" 0000001 > "$OUT/too-little-disk-space" 2>&1 &
+rehearse "looking changes nothing and copies nothing" good "looked only. Nothing changed" "" 0000001 look > "$OUT/looking-changes-nothing" 2>&1 &
 wait
 cat "$OUT"/*
 ! grep -q "^FAIL" "$OUT"/* && [ "$(grep -h "^PASS" "$OUT"/* | wc -l)" = "$(grep -c '^rehearse "' "$0")" ]
