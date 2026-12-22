@@ -33,3 +33,4 @@ jobs:
           DATABASE_PROVIDER: postgresql
       - run: npm run build
       - run: node kleegr/test-group-backoff.cjs && node kleegr/test-status-receipt.cjs && node kleegr/test-calls.cjs
+      - run: bash kleegr/test-switch.sh

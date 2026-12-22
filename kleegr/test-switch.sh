@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Rehearses switch-image.sh against a made-up docker: nothing here touches a real server.
+set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OLD=ghcr.io/kleegr/evolution-api:kleegr-0000001; NEW=kleegr-0000002
+FAILED=0
+rehearse() { # name, what the new version does, what must be said at once, what the watch must say, image at the end
+  local box; box=$(mktemp -d); mkdir -p "$box/bin" "$box/srv"
+  printf 'services:\n  evo:\n    image: %s\n' "$OLD" > "$box/srv/docker-compose.yml"
+  echo "$OLD" > "$box/image"; echo 0 > "$box/asked"
+  cat > "$box/bin/docker" <<'FAKE'
+#!/usr/bin/env bash
+B="$(cd "$(dirname "$0")/.." && pwd)"; IMG=$(cat "$B/image"); PLAN=$(cat "$B/plan")
+new() { case "$IMG" in *0000002) return 0 ;; esac; return 1; }
+names() { # the numbers that are on, by how often we were asked since the switch
+  local n; n=$(($(cat "$B/asked") + 1)); echo "$n" > "$B/asked"
+  if new; then case "$PLAN" in
+    silent) [ "$n" -gt 5 ] && { echo x; return; } ;;
+    one_never_back) printf 'one\ntwo\nfour\n'; return ;;
+    drops_later) [ "$n" -gt 5 ] && { printf 'one\nthree\nfour\n'; return; } ;;
+    blinks_once) [ "$n" = 8 ] && { printf 'one\ntwo\n'; return; } ;;
+    keeps_dropping) [ $((n % 3)) = 0 ] && [ "$n" -gt 3 ] && { printf 'one\ntwo\n'; return; } ;;
+  esac; fi
+  printf 'one\ntwo\nthree\n'
+}
+case "$*" in
+  "compose version") ;;
+  "compose -f "*) sed -n 's/.*image: //p' "$3" > "$B/image"; echo 0 > "$B/asked"; echo "up $(cat "$B/image")" >> "$B/log" ;;
+  "ps --format {{.ID}} {{.Image}}") echo "c1 $IMG" ;;
+  "ps -q "*) echo c1 ;;
+  "inspect -f {{.Config.Image}} c1") echo "$IMG" ;;
+  "inspect -f {{.Name}} c1") echo /evo ;;
+  "inspect -f {{.RestartCount}} c1") if new && [ "$PLAN" = crashes ] && [ "$(cat "$B/asked")" -gt 4 ]; then echo 2; else echo 0; fi ;;
+  *working_dir*) echo "$B/srv" ;;
+  *config_files*) echo "$B/srv/docker-compose.yml" ;;
+  *compose.service*) echo evo ;;
+  "pull "*) ;;
+  "run "*|"exec c1 sh "*) echo "7.0.0 1 5 1" ;;
+  *kleegr-calls*) if [ "$PLAN" = wrong_image ]; then echo 404; else echo 401; fi ;;
+  *fetchInstances*) names ;;
+  *) echo "unexpected: $*" >> "$B/log"; exit 1 ;;
+esac
+FAKE
+  chmod +x "$box/bin/docker"; echo "$2" > "$box/plan"
+  local said later="" image
+  said=$(PATH="$box/bin:$PATH" KLEEGR_STEP=0.02 KLEEGR_EVERY=0.02 bash "$HERE/switch-image.sh" go "$NEW" 2>&1)
+  if [ -n "$4" ]; then
+    for _ in $(seq 1 300); do later=$(cat "$box/srv/kleegr-watch.log" 2>/dev/null); [ -n "$later" ] && break; sleep 0.1; done
+  fi
+  image=$(cat "$box/image")
+  if [[ "$said" == *"$3"* ]] && [[ "$later" == *"$4"* ]] && [[ "$image" == *"$5" ]] && ! grep -q unexpected "$box/log"; then
+    echo "PASS  $1"
+  else
+    echo "FAIL  $1"; echo "$said"; echo "watch: $later"; echo "image: $image"; cat "$box/log"; FAILED=1
+  fi
+  rm -r "$box"
+}
+rehearse "a good version stays" good "All 3 numbers reconnected" "All 3 numbers are on the new version, short drops in that time: 0" 0000002
+rehearse "a number that blinks once is no reason to go back" blinks_once "All 3 numbers reconnected" "short drops in that time: 1" 0000002
+rehearse "a number that never comes back" one_never_back "1 of 3 numbers did not reconnect). The old version is back on; numbers from before that are still off: 0" "" 0000001
+rehearse "the calls module is missing" wrong_image "the calls module answered 404" "" 0000001
+rehearse "a number drops later and stays off, while another was linked" drops_later "All 3 numbers reconnected" "a number stayed off for 3 minutes). The old version is back on; numbers from before that are still off: 0" 0000001
+rehearse "a number keeps dropping" keeps_dropping "All 3 numbers reconnected" "a number kept dropping). The old version is back on" 0000001
+rehearse "it stops answering" silent "All 3 numbers reconnected" "it stopped answering). The old version is back on" 0000001
+rehearse "it crashes and restarts" crashes "All 3 numbers reconnected" "it crashed and restarted). The old version is back on" 0000001
+exit "$FAILED"
