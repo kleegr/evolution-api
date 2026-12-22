@@ -108,7 +108,7 @@ case "$MODE" in
       docker run --rm --entrypoint sh "$1" -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); g=$(grep -c __kleegrGroupBackoff dist/main.js 2>/dev/null); echo "$v $a $f ${g:-0}"' 2>/dev/null || echo "? 0 0 0"
     }
     calls() { # $1 = container id. Kleegr's calls module: 401 = there and locked, 404 = not in this version
-      docker exec "$1" node -e 'fetch("http://localhost:8080/kleegr-calls/x/events").then(r=>console.log(r.status)).catch(()=>console.log("x"))' 2>/dev/null || echo x
+      docker exec "$1" node -e 'fetch("http://localhost:"+(process.env.SERVER_PORT||8080)+"/kleegr-calls/x/events").then(r=>console.log(r.status)).catch(()=>console.log("x"))' 2>/dev/null || echo x
     }
     # Every number: its name, whether it is connected right now, and what the server has written down about it.
     # The written-down state survives a restart, so only the live one says whether a number is back.

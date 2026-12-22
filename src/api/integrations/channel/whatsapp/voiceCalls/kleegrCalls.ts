@@ -125,7 +125,12 @@ export function attachKleegrCalls(
     if (!ours() || (connection !== 'open' && connection !== 'close')) return;
     line.open = connection === 'open';
     // Baileys saves the number's hidden id in the same turn.
-    setImmediate(() => ours() && line.bus.emit('event', 'line', hello(line)));
+    setImmediate(() => {
+      if (!ours()) return;
+      line.bus.emit('event', 'line', hello(line));
+      // A closed connection is never used again (a reconnect makes a new one), so don't hold on to it.
+      if (!line.open) line.socket = undefined;
+    });
   });
 }
 
