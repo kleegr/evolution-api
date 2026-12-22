@@ -11,8 +11,8 @@ services:
   whatsapp:
     image: node:24-alpine
     command: node /rehearsal/fake-whatsapp.mjs
-    environment: { TLS_KEY: /tls/key.pem, TLS_CERT: /tls/cert.pem, MODULES: /modules }
-    volumes: [ ".:/rehearsal:ro", "${TLS}:/tls:ro", "${MODULES}:/modules:ro" ]
+    environment: { TLS_KEY: /tls/key.pem, TLS_CERT: /tls/cert.pem, MODULES: /library/node_modules }
+    volumes: [ ".:/rehearsal:ro", "${TLS}:/tls:ro", "${MODULES}:/library/node_modules:ro" ]
     ports: [ "127.0.0.1:8081:8081" ]
     networks: { default: { aliases: [ web.whatsapp.com ] } }
   evolution-api:

@@ -15,7 +15,11 @@ permissions:
 jobs:
   rehearse:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [switch, away, unreachable, copy]
     env:
       OLD: ghcr.io/kleegr/evolution-api:kleegr-9f27717
     steps:
@@ -44,4 +48,4 @@ jobs:
           mkdir "$RUNNER_TEMP/lib" && cd "$RUNNER_TEMP/lib" && npm init -y >/dev/null
           npm i --ignore-scripts --no-audit --no-fund baileys@7.0.0-rc.9 ws
           echo "MODULES=$RUNNER_TEMP/lib/node_modules" >> "$GITHUB_ENV"
-      - run: bash kleegr/rehearsal/rehearse.sh "$OLD" "${{ steps.name.outputs.new }}"
+      - run: bash kleegr/rehearsal/rehearse.sh "$OLD" "${{ steps.name.outputs.new }}" ${{ matrix.part }}
