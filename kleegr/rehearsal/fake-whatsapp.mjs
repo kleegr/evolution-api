@@ -64,6 +64,8 @@ async function onFrame(wire, frame) {
     wire.number = number;
     times.set(number, (times.get(number) || 0) + 1);
     online.set(number, { wire, link: link.toString('hex'), device: login.device, since: Date.now() });
+    // The real one is far away. Baileys isn't ready yet for an answer that comes within a millisecond.
+    await new Promise((done) => setTimeout(done, 60));
     return wire.node({ tag: 'success', attrs: { t: String(Math.floor(Date.now() / 1000)), props: '27', companion_enc_static: 'x', lid: `9${number}@lid`, display_name: 'Rehearsal', location: 'atn' } });
   }
   const node = await decodeBinaryNode(wire.decrypt(frame));

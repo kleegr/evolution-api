@@ -19,7 +19,8 @@ running() { docker inspect -f '{{.Config.Image}}' evolution-api; }
 sql() { docker compose exec -T postgres psql -U evolution -d evolution -Atc "SET search_path TO evolution_api; $1" | grep -v ^SET; }
 stored() { sql 'select i.name, i."connectionStatus", md5(s.creds::jsonb #>> '"'{}'"') from "Instance" i left join "Session" s on s."sessionId"=i.id order by 1'; }
 schema() { docker compose exec -T postgres pg_dump -U evolution -d evolution -s | grep -v '^\\\(un\)\?restrict' | md5sum; sql 'select migration_name from _prisma_migrations order by 1' | md5sum; }
-chats() { for id in $(sql 'select id from "Instance" order by name'); do docker compose exec -T redis redis-cli -n 6 HGETALL "evolution:instance:$id" | grep -A1 '^session-912' ; done | md5sum; }
+# Sorted, because the key store gives them in any order it likes.
+chats() { local id; for id in $(sql 'select id from "Instance" order by name'); do docker compose exec -T redis redis-cli -n 6 --raw HGETALL "evolution:instance:$id" | paste - - | grep '^session-912' | sort | sed "s/^/$id /"; done; }
 wait_for() { for _ in $(seq 1 90); do [ "$(links | wc -l)" = "$1" ] && return 0; sleep 1; done; return 1; }
 up() { for _ in $(seq 1 90); do curl -sf -H 'apikey: rehearsal' localhost:8080/instance/fetchInstances >/dev/null && return 0; sleep 1; done; return 1; }
 
@@ -28,7 +29,8 @@ docker compose up -d --quiet-pull; up || fail "the old version doesn't start"
 node seed.mjs; docker compose restart evolution-api >/dev/null 2>&1
 wait_for 4 || fail "the old version doesn't connect the stored links: $(seen)"
 LINKS=$(links); SCHEMA=$(schema); CHATS=$(chats); STORED=$(stored | cut -d'|' -f1,2); LOGINS=$(seen | jq 'map(.logins)|add')
-echo "$LINKS" | cut -c1-40; ok "four numbers are on, each with its own link"
+echo "$LINKS" | cut -c1-40; [ "$(echo "$CHATS" | wc -l)" = 15 ] || fail "the chats' keys can't be read: $CHATS"
+ok "four numbers are on, each with its own link"
 
 DIR=$PWD
 if part switch; then
@@ -39,7 +41,7 @@ grep -q "All 4 numbers reconnected" /tmp/go.txt || fail "the switch didn't say a
 [ "$(links)" = "$LINKS" ] || fail "other links than before"
 [ "$(seen | jq 'map(.logins)|add')" -gt "$LOGINS" ] || fail "nobody signed in again, so nothing was proven"
 [ "$(schema)" = "$SCHEMA" ] || fail "the database's shape changed"
-[ "$(chats)" = "$CHATS" ] || fail "the chats' keys changed"
+[ "$(chats)" = "$CHATS" ] || { diff <(echo "$CHATS") <(chats); fail "the chats' keys changed"; }
 [ "$(stored | cut -d'|' -f1,2)" = "$STORED" ] || fail "the written-down states changed: $(stored)"
 [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/kleegr-calls/one/events)" = 401 ] || fail "calls aren't locked"
 ok "the same four links are back, the database has the same shape, chats' keys are untouched, calls are off"
