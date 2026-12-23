@@ -32,6 +32,7 @@ case "$*" in
   *compose.project*service=redis) echo redis ;;
   "compose -f "*) sed -n 's/.*image: //p' "$3" > "$B/image"; echo 0 > "$B/asked"; echo "up $(cat "$B/image")" >> "$B/log" ;;
   "ps --format {{.ID}} {{.Image}}") echo "c1 $IMG" ;;
+  "ps --format {{.Names}} {{.Image}} {{.Status}}") echo "evolution $IMG Up" ;;
   "ps -q --filter name="*) echo c1 ;;
   "ps -q --filter label=com.docker.compose.project=srv") printf 'c1\npg\nredis\n' ;;
   "inspect -f {{.Name}}: comes up"*) echo "/${*: -1}: comes up by itself: always" ;;
@@ -69,12 +70,17 @@ printf 'Filesystem 1M-blocks Used Available Capacity Mounted\n/dev/x 80000 1 %s 
 FAKE
   chmod +x "$box"/bin/*; echo "$2" > "$box/plan"
   local said later="" image
-  said=$(PATH="$box/bin:$PATH" KLEEGR_LINKS="$box/links" KLEEGR_STEP=0.02 KLEEGR_EVERY=0.02 bash "$HERE/switch-image.sh" "${6:-go}" "$NEW" 2>&1)
+  # undo starts from a finished update: its copy of the old file lies there, and the very first one too.
+  if [ "${6:-go}" = undo ]; then
+    cp "$box/srv/docker-compose.yml" "$box/srv/docker-compose.yml.before-update"; sed 's/0000001/0000000/' "$box/srv/docker-compose.yml" > "$box/srv/docker-compose.yml.before-kleegr"
+    sed -i 's/0000001/0000002/' "$box/srv/docker-compose.yml"; echo "${OLD/0000001/0000002}" > "$box/image"
+  fi
+  said=$(PATH="$box/bin:$PATH" KLEEGR_LINKS="$box/links" KLEEGR_STEP=0.02 KLEEGR_EVERY=0.02 KLEEGR_WAIT=0 bash "$HERE/switch-image.sh" "${6:-go}" "$NEW" 2>&1)
   if [ -n "$4" ]; then
     for _ in $(seq 1 300); do later=$(cat "$box/srv/kleegr-watch.log" 2>/dev/null); [ -n "$later" ] && break; sleep 0.1; done
   fi
   image=$(cat "$box/image")
-  if [[ "$said" == *"$3"* ]] && [[ "$later" == *"$4"* ]] && [[ "$image" == *"$5" ]] && ! grep -qs unexpected "$box/log" && { [ "${6:-go}" = go ] || { [ ! -e "$box/links" ] && [ ! -e "$box/log" ]; }; }; then
+  if [[ "$said" == *"$3"* ]] && [[ "$later" == *"$4"* ]] && [[ "$image" == *"$5" ]] && ! grep -qs unexpected "$box/log" && { [[ "${6:-go}" =~ ^(go|undo)$ ]] || { [ ! -e "$box/links" ] && [ ! -e "$box/log" ]; }; }; then
     echo "PASS  $1"
   else
     echo "FAIL  $1"; echo "$said"; echo "watch: $later"; echo "image: $image"; cat "$box/log"
@@ -94,6 +100,7 @@ rehearse "it crashes and restarts" crashes "All 3 numbers reconnected" "it crash
 rehearse "too little disk space" full_disk "too little free disk space. Nothing changed" "" 0000001 > "$OUT/too-little-disk-space" 2>&1 &
 rehearse "looking changes nothing and copies nothing" good "looked only. Nothing changed" "" 0000001 look > "$OUT/looking-changes-nothing" 2>&1 &
 rehearse "looking at the machine changes nothing" good "key store, config get appendonly: yes" "" 0000001 machine > "$OUT/looking-at-the-machine" 2>&1 &
+rehearse "undo brings back the version of before the last update, not the first one" good "Back on the old image" "" 0000001 undo > "$OUT/undo" 2>&1 &
 wait
 cat "$OUT"/*
 ! grep -q "^FAIL" "$OUT"/* && [ "$(grep -h "^PASS" "$OUT"/* | wc -l)" = "$(grep -c '^rehearse "' "$0")" ]

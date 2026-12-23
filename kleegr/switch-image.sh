@@ -2,7 +2,7 @@
 # Switch the Kleegr WhatsApp (Evolution) server to Kleegr's own image.
 #   check  : show what runs now, change nothing   (curl ... | bash -s check)
 #   switch : back up the compose file, swap the image, restart (curl ... | bash -s switch)
-#   undo   : put the old compose file back and restart       (curl ... | bash -s undo)
+#   undo   : put back what ran before the last update (go or switch) and restart (curl ... | bash -s undo)
 #   inspect: show how the running image was built, change nothing (curl ... | bash -s inspect)
 #   links  : copy what holds the numbers' links to a folder only root can open, change nothing else
 #   go     : make that copy, compare, switch, test, and put the old image back by itself if anything is off,
@@ -82,14 +82,17 @@ case "$MODE" in
     [ -f "$FILE.before-kleegr" ] || cp "$FILE" "$FILE.before-kleegr"
     sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
     $DC -f "$FILE" up -d "$SERVICE"
-    sleep 20
+    sleep "${KLEEGR_WAIT:-20}"
     docker ps --filter "name=$NAME" --format '{{.Names}} {{.Image}} {{.Status}}'
     echo "Switched. To go back: curl ... | bash -s undo" ;;
   undo)
-    [ -f "$FILE.before-kleegr" ] || { echo "No backup found. Nothing changed."; exit 1; }
-    stop_watch; cp "$FILE.before-kleegr" "$FILE"
+    # Of the last go; .before-kleegr is the first server of all, without calls and statuses.
+    LAST="$FILE.before-update"; [ -f "$LAST" ] || LAST="$FILE.before-kleegr"
+    [ -f "$LAST" ] || { echo "No backup found. Nothing changed."; exit 1; }
+    if cmp -s "$LAST" "$FILE"; then echo "It already runs what was there before the last update. Nothing changed."; exit 0; fi
+    stop_watch; cp "$LAST" "$FILE"
     $DC -f "$FILE" up -d "$SERVICE"
-    sleep 20
+    sleep "${KLEEGR_WAIT:-20}"
     docker ps --format '{{.Names}} {{.Image}} {{.Status}}' | grep -i evolution
     echo "Back on the old image." ;;
   inspect)
