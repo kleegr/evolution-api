@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [switch, away, unreachable, copy, messages, restart]
+        part: [switch, away, unreachable, copy, messages, nothing, restart]
     env:
       OLD: ghcr.io/kleegr/evolution-api:kleegr-6872d5f
     steps:

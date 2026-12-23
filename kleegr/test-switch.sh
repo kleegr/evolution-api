@@ -25,7 +25,9 @@ names() { # the numbers that are on, by how often we were asked since the switch
 }
 # The written-down state always says connected here: only the live one may count.
 on() { local n live; for n in one two three four gone; do live=none; case " $* " in *" $n "*) live=open ;; esac
-  if [ "$PLAN" = skipped ] && [ "$n" = two ]; then echo "$n $live close 7"; else echo "$n $live open 7"; fi; done; }
+  # After its state and count: whether WhatsApp handed over all that waited, and what came in. The old version can't say.
+  local got="? ?"; if new; then got="yes 2"; [ "$PLAN$n" != held_backtwo ] || got="no 0"; fi
+  if [ "$PLAN" = skipped ] && [ "$n" = two ]; then echo "$n $live close 7 $got"; else echo "$n $live open 7 $got"; fi; done; }
 case "$*" in
   "compose version") ;;
   *compose.project*service=pg) [ "$PLAN" = no_copy ] || echo pg ;;
@@ -71,13 +73,15 @@ FAKE
   chmod +x "$box"/bin/*; echo "$2" > "$box/plan"
   local said later="" image
   # undo starts from a finished update: its copy of the old file lies there, and the very first one too.
-  if [ "${6:-go}" = undo ]; then
+  if [ "${6:-go}" = undo ] && [ "$2" = stopped ]; then # the go before it stopped before its swap: the copy is an update older
+    sed 's/0000001/0000000/' "$box/srv/docker-compose.yml" > "$box/srv/docker-compose.yml.before-update"
+  elif [ "${6:-go}" = undo ]; then
     cp "$box/srv/docker-compose.yml" "$box/srv/docker-compose.yml.before-update"; sed 's/0000001/0000000/' "$box/srv/docker-compose.yml" > "$box/srv/docker-compose.yml.before-kleegr"
     sed -i 's/0000001/0000002/' "$box/srv/docker-compose.yml"; echo "${OLD/0000001/0000002}" > "$box/image"
   fi
   said=$(PATH="$box/bin:$PATH" KLEEGR_LINKS="$box/links" KLEEGR_STEP=0.02 KLEEGR_EVERY=0.02 KLEEGR_WAIT=0 bash "$HERE/switch-image.sh" "${6:-go}" "$NEW" 2>&1)
   if [ -n "$4" ]; then
-    for _ in $(seq 1 300); do later=$(cat "$box/srv/kleegr-watch.log" 2>/dev/null); [ -n "$later" ] && break; sleep 0.1; done
+    for _ in $(seq 1 300); do later=$(cat "$box/srv/kleegr-watch.log" 2>/dev/null); [[ "$later" == *RESULT* ]] && break; sleep 0.1; done
   fi
   image=$(cat "$box/image")
   if [[ "$said" == *"$3"* ]] && [[ "$later" == *"$4"* ]] && [[ "$image" == *"$5" ]] && ! grep -qs unexpected "$box/log" && { [[ "${6:-go}" =~ ^(go|undo)$ ]] || { [ ! -e "$box/links" ] && [ ! -e "$box/log" ]; }; }; then
@@ -101,6 +105,8 @@ rehearse "too little disk space" full_disk "too little free disk space. Nothing 
 rehearse "looking changes nothing and copies nothing" good "looked only. Nothing changed" "" 0000001 look > "$OUT/looking-changes-nothing" 2>&1 &
 rehearse "looking at the machine changes nothing" good "key store, config get appendonly: yes" "" 0000001 machine > "$OUT/looking-at-the-machine" 2>&1 &
 rehearse "undo brings back the version of before the last update, not the first one" good "Back on the old image" "" 0000001 undo > "$OUT/undo" 2>&1 &
+rehearse "a number that is connected and gets nothing is named, at once and after the half hour" held_back "LOOK: connected, but WhatsApp still holds messages back for: two" "LOOK: connected, but WhatsApp still holds messages back for: two" 0000002 > "$OUT/held-back" 2>&1 &
+rehearse "undo after a go that never swapped changes nothing" stopped "not ghcr.io/kleegr/evolution-api:kleegr-0000002. Nothing changed" "" 0000001 undo > "$OUT/undo-early" 2>&1 &
 wait
 cat "$OUT"/*
 ! grep -q "^FAIL" "$OUT"/* && [ "$(grep -h "^PASS" "$OUT"/* | wc -l)" = "$(grep -c '^rehearse "' "$0")" ]

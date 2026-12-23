@@ -155,6 +155,7 @@ import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
 import { BaileysMessageProcessor } from './baileysMessage.processor';
+import { Arrivals, countArrivals } from './kleegrArrivals';
 import { attachKleegrCalls, detachKleegrCalls } from './voiceCalls/kleegrCalls';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
@@ -262,6 +263,9 @@ export class BaileysStartupService extends ChannelStartupService {
   public stateConnection: wa.StateConnection = { state: 'close' };
 
   public phoneNumber: string;
+
+  /** kleegr: what WhatsApp handed over on this connection. */
+  public arrivals: Arrivals;
 
   public get connectionStatus() {
     return this.stateConnection;
@@ -700,6 +704,7 @@ export class BaileysStartupService extends ChannelStartupService {
     this.endSession = false;
 
     this.client = makeWASocket(socketConfig);
+    this.arrivals = countArrivals(this.client.ws);
 
     // Kleegr: calls on this same link, for the numbers our own call service asks for.
     attachKleegrCalls(this.instance.name, this.client as any, {

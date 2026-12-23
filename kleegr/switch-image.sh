@@ -2,12 +2,13 @@
 # Switch the Kleegr WhatsApp (Evolution) server to Kleegr's own image.
 #   check  : show what runs now, change nothing   (curl ... | bash -s check)
 #   switch : back up the compose file, swap the image, restart (curl ... | bash -s switch)
-#   undo   : put back what ran before the last update (go or switch) and restart (curl ... | bash -s undo)
+#   undo   : put back what ran before this update and restart (curl ... | bash -s undo kleegr-<the version to leave>)
 #   inspect: show how the running image was built, change nothing (curl ... | bash -s inspect)
 #   links  : copy what holds the numbers' links to a folder only root can open, change nothing else
 #   go     : make that copy, compare, switch, test, and put the old image back by itself if anything is off,
 #            then keep watching for 30 minutes and still put it back if a number drops
 #   result : what the 30 minutes showed, change nothing
+#   arrived: what each number has got from WhatsApp since it connected, change nothing
 #   machine: what a restart of the whole machine would meet, change nothing
 #   look   : what go would start from (every number, its state, free disk space), change nothing
 # The new image is the second word: ... | bash -s go kleegr-<commit>
@@ -35,6 +36,7 @@ if [ -z "${FILES:-}" ] || [ "$FILES" = "<no value>" ]; then
 fi
 FILE=$(echo "$FILES" | cut -d, -f1)
 cd "$DIR"
+# --no-deps everywhere: the database and the key store are never made anew by an update.
 # An earlier watch must not undo what is done from here on.
 stop_watch() { pkill -f "$DIR/kleegr-watch.sh" 2>/dev/null || true; }
 
@@ -81,17 +83,20 @@ case "$MODE" in
     docker pull "$NEW_IMAGE"; stop_watch
     [ -f "$FILE.before-kleegr" ] || cp "$FILE" "$FILE.before-kleegr"
     sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
-    $DC -f "$FILE" up -d "$SERVICE"
+    $DC -f "$FILE" up -d --no-deps "$SERVICE"
     sleep "${KLEEGR_WAIT:-20}"
     docker ps --filter "name=$NAME" --format '{{.Names}} {{.Image}} {{.Status}}'
     echo "Switched. To go back: curl ... | bash -s undo" ;;
   undo)
+    # Only from the version named: if a go stopped before its swap, the last copy is the one of the update
+    # before that, and going back to it would take away more than was meant (calls, for one).
+    [ "$IMAGE" = "$NEW_IMAGE" ] || { echo "It runs $IMAGE, not $NEW_IMAGE. Nothing changed. Say: undo kleegr-<the version to leave>."; exit 1; }
     # Of the last go; .before-kleegr is the first server of all, without calls and statuses.
     LAST="$FILE.before-update"; [ -f "$LAST" ] || LAST="$FILE.before-kleegr"
     [ -f "$LAST" ] || { echo "No backup found. Nothing changed."; exit 1; }
     if cmp -s "$LAST" "$FILE"; then echo "It already runs what was there before the last update. Nothing changed."; exit 0; fi
     stop_watch; cp "$LAST" "$FILE"
-    $DC -f "$FILE" up -d "$SERVICE"
+    $DC -f "$FILE" up -d --no-deps "$SERVICE"
     sleep "${KLEEGR_WAIT:-20}"
     docker ps --format '{{.Names}} {{.Image}} {{.Status}}' | grep -i evolution
     echo "Back on the old image." ;;
@@ -104,7 +109,7 @@ case "$MODE" in
     echo "--- inside running container"
     docker exec "$CID" sh -c 'grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json; printf "status-ack patch: "; grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js; printf "forwardMessage refs: "; grep -o forwardMessage -r dist 2>/dev/null | wc -l' 2>&1 | head -6 || true
     echo "Inspect only. Nothing changed." ;;
-  go|look)
+  go|look|arrived)
     probe() { # $1 = container id. Prints: <baileys version> <status-ack 0/1> <forward refs>
       docker exec "$1" sh -c 'v=$(grep -o "\"version\": *\"[^\"]*\"" node_modules/baileys/package.json | cut -d\" -f4); a=$(grep -c "CB:status" node_modules/baileys/lib/Socket/messages-recv.js); f=$(grep -o forwardMessage -r dist 2>/dev/null | wc -l); g=$(grep -c __kleegrGroupBackoff dist/main.js 2>/dev/null); echo "$v $a $f ${g:-0}"' 2>/dev/null || echo "? 0 0 0"
     }
@@ -116,12 +121,20 @@ case "$MODE" in
     }
     # Every number: its name, whether it is connected right now, and what the server has written down about it.
     # The written-down state survives a restart, so only the live one says whether a number is back.
+    # Then: how many messages it has written down, whether WhatsApp has handed over all that waited since it
+    # connected (yes, no, or ? when this version can't say), and how many messages came in since then.
     numbers() { # $1 = container id
-      docker exec "$1" node -e 'const u="http://localhost:"+(process.env.SERVER_PORT||8080)+"/instance/",o=()=>({headers:{apikey:process.env.AUTHENTICATION_API_KEY},signal:AbortSignal.timeout(8000)});(async()=>{const r=await fetch(u+"fetchInstances",o());if(!r.ok)throw 0;const a=await r.json();for(const i of a){const n=encodeURIComponent(i.name);const s=await fetch(u+"connectionState/"+n,o()).then(r=>r.ok?r.json():null).catch(()=>null);console.log(n,(s&&s.instance&&s.instance.state)||"none",i.connectionStatus||"none",(i._count&&i._count.Message)||0)}})().catch(()=>console.log("x"))' 2>/dev/null || echo x
+      docker exec "$1" node -e 'const u="http://localhost:"+(process.env.SERVER_PORT||8080)+"/instance/",o=()=>({headers:{apikey:process.env.AUTHENTICATION_API_KEY},signal:AbortSignal.timeout(8000)});(async()=>{const r=await fetch(u+"fetchInstances",o());if(!r.ok)throw 0;const a=await r.json();for(const i of a){const n=encodeURIComponent(i.name);const s=await fetch(u+"connectionState/"+n,o()).then(r=>r.ok?r.json():null).catch(()=>null);const c=(s&&s.instance)||{},v=c.arrivals;console.log(n,c.state||"none",i.connectionStatus||"none",(i._count&&i._count.Message)||0,v?(v.caughtUp?"yes":"no"):"?",v?v.messages:"?")}})().catch(()=>console.log("x"))' 2>/dev/null || echo x
     }
     # The names of the numbers that are connected right now, one a line; "x" if the server does not answer.
     connected() { local all; all=$(numbers "$1"); if [ "$all" = x ]; then echo x; else printf '%s\n' "$all" | awk '$2=="open"{print $1}'; fi; }
     messages() { numbers "$1" | awk '{n+=$4}END{print n+0}'; }
+    # Connected, but WhatsApp hasn't said that everything that waited is in: it may be holding messages back.
+    held_back() { numbers "$1" | awk '$2=="open" && $5=="no"{print $1}'; }
+    # One line a number: what came in from WhatsApp since it connected, and what was written down since the update.
+    arrivals() { # $1 = container id
+      numbers "$1" | awk -v before="$LIST" 'BEGIN{n=split(before,l,"\n");for(i=1;i<=n;i++){split(l[i],f," ");had[f[1]]=f[4]}} $2=="open"{printf "  %-40s all that waited: %-4s came in: %-6s written down: %s\n",$1,$5,$6,$4-had[$1]}'
+    }
     howmany() { printf '%s' "$1" | grep -c . || true; }
     # Numbers that were connected before and are not now. A count alone would hide one that dropped while another was linked.
     missing() { comm -23 <(printf '%s\n' "$1" | sort -u | grep .) <(printf '%s\n' "$2" | sort -u | grep .) || true; }
@@ -131,7 +144,7 @@ case "$MODE" in
     put_back() {
       cp "$BACKUP" "$FILE"
       # The old image is still on this server, so this needs no download.
-      $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || true
+      $DC -f "$FILE" up -d --no-deps "$SERVICE" >/dev/null 2>&1 || true
       local cid on left="?"
       for _ in $(seq 1 30); do
         sleep "$STEP"
@@ -171,9 +184,15 @@ case "$MODE" in
         done <<< "$BEFORE"
       done
       local total=0 n; for n in "${drops[@]}"; do total=$((total + n)); done
+      arrivals "$cid"
+      local held; held=$(held_back "$cid")
+      [ -z "$held" ] || echo "LOOK: connected, but WhatsApp still holds messages back for: $(echo $held)"
       echo "RESULT: watched for 30 minutes. All $(howmany "$BEFORE") numbers are on the new version, short drops in that time: $total. New messages: $(($(messages "$cid") - MESSAGES))."
     }
     STEP="${KLEEGR_STEP:-10}"; EVERY="${KLEEGR_EVERY:-20}"; CHECKS=90
+    if [ "$MODE" = arrived ]; then
+      LIST=""; echo "Every connected number, and what it got (written down: in all):"; arrivals "$CID"; exit 0
+    fi
     read -r OV OA OF OG <<< "$(probe "$CID")"
     LIST=$(numbers "$CID")
     BEFORE=$(connected "$CID")
@@ -203,7 +222,7 @@ case "$MODE" in
     MESSAGES=$(messages "$CID")
     stop_watch; cp "$FILE" "$BACKUP"
     sed -i "s#$IMAGE#$NEW_IMAGE#" "$FILE"
-    $DC -f "$FILE" up -d "$SERVICE" >/dev/null 2>&1 || put_back "it would not start"
+    $DC -f "$FILE" up -d --no-deps "$SERVICE" >/dev/null 2>&1 || put_back "it would not start"
     NOW=x; OFF="$BEFORE"
     for i in $(seq 1 30); do # 5 minutes
       sleep "$STEP"
@@ -222,10 +241,14 @@ case "$MODE" in
     [ "$C" = 401 ] || put_back "the calls module answered $C"
     WATCH="$DIR/kleegr-watch.sh"
     { echo '#!/usr/bin/env bash'; echo 'set -uo pipefail'
-      declare -p DC FILE BACKUP SERVICE NAME BEFORE STEP EVERY CHECKS MESSAGES
-      declare -f numbers connected messages howmany missing now_running put_back keep_watch
+      declare -p DC FILE BACKUP SERVICE NAME BEFORE LIST STEP EVERY CHECKS MESSAGES
+      declare -f numbers connected messages held_back arrivals howmany missing now_running put_back keep_watch
       echo keep_watch; } > "$WATCH"
     nohup setsid bash "$WATCH" > "$DIR/kleegr-watch.log" 2>&1 < /dev/null &
+    # "Connected" isn't "gets messages". This doesn't go back by itself: it says which numbers to look at.
+    for i in $(seq 1 12); do HELD=$(held_back "$NCID"); [ -n "$HELD" ] || break; sleep "$STEP"; done
+    echo "What each number has got from WhatsApp so far:"; arrivals "$NCID"
+    [ -z "$HELD" ] || echo "LOOK: connected, but WhatsApp still holds messages back for: $(echo $HELD)"
     echo "RESULT: switched. All $(howmany "$BEFORE") numbers reconnected. Watching for 30 more minutes by itself." ;;
   machine)
     # The database and the key store go down with the machine: they must come up by themselves, and
@@ -251,5 +274,5 @@ case "$MODE" in
   result)
     echo "Image now : $IMAGE"; cat "$DIR/kleegr-watch.log" 2>/dev/null || true
     if pgrep -f "$DIR/kleegr-watch.sh" >/dev/null; then echo "Still watching."; fi ;;
-  *) echo "Use: check, inspect, look, machine, links, go, result, switch or undo"; exit 1 ;;
+  *) echo "Use: check, inspect, look, machine, arrived, links, go, result, switch or undo"; exit 1 ;;
 esac

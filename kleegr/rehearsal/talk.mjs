@@ -1,12 +1,17 @@
 // Made-up people write to the rehearsal's numbers, before and after the switch: a contact says hello and
 // posts a status, and the number's own phone sends something and answers with a message we missed.
 //   node talk.mjs <folder with node_modules> OLD|NEW      needs SEEN and KEPT
+//   node talk.mjs <folder with node_modules> EACH         a contact says hello to every connected number
 import { readFileSync } from 'fs';
 import { B, forOne, poster, wait, writer } from '../test-phones.mjs';
 const { proto, BufferJSON } = B;
 const when = process.argv[3], all = JSON.parse(readFileSync(process.env.KEPT, 'utf8'), BufferJSON.reviver);
 const part = when === 'OLD' ? [0, 3] : [3, 6]; // each phone uses up one of the number's one-time keys
 const to = (name) => ({ ...all[name], pre: all[name].pre.slice(...part) });
+if (when === 'EACH') {
+  for (const [i, name] of ['one', 'loc-two with space', 'three', 'four'].entries()) await (await writer('15550000009@s.whatsapp.net', { ...all[name], pre: all[name].pre.slice(0, 1) }))('EACH' + (i + 1), { conversation: 'hello' });
+  process.exit(0);
+}
 const one = to('one'), three = to('three');
 const status = { extendedTextMessage: { text: 'Good week', backgroundArgb: 4278881656 } };
 

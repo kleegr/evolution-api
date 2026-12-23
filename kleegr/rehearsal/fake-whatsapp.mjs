@@ -3,6 +3,8 @@
 // It answers on wss://web.whatsapp.com inside the rehearsal's own network only.
 // GET /seen on port 8081 says who is signed in, and with which link. POST /send?number= sends that
 // number one stanza (bytes as {"b64"}), GET /got?number= lists the acks and receipts it answered with.
+// As the real one: after a sign-in it says when all that waited has been handed over, and it keeps back what
+// is behind a status until that is answered. GET /hold?number=&is=1 makes it keep everything back.
 import { createRequire } from 'module';
 import http from 'http';
 import https from 'https';
@@ -21,6 +23,7 @@ const times = new Map();
 const refuse = new Set(); // numbers whose link "was removed on the phone"
 let down = false;
 const got = new Map(); // the number -> its acks and receipts
+const held = new Set(); // numbers that stay connected and get nothing
 
 const iv = (n) => { const b = Buffer.alloc(12); b.writeUInt32BE(n, 8); return b; };
 
@@ -35,6 +38,14 @@ class Wire {
   async finish() { const [theirs, ours] = await this.split(new Uint8Array(0)); this.enc = ours; this.dec = theirs; this.w = this.r = 0; this.done = true; }
   frame(d) { const f = Buffer.alloc(3 + d.length); f.writeUInt8(d.length >> 16, 0); f.writeUInt16BE(d.length & 65535, 1); Buffer.from(d).copy(f, 3); this.ws.send(f); }
   node(n) { this.frame(this.encrypt(encodeBinaryNode(n))); }
+  waiting = []; behind = null; // the status that isn't answered yet
+  hand(n) {
+    if (held.has(this.number) || this.behind) return void this.waiting.push(n);
+    if (n.tag === 'status') this.behind = n.attrs.id;
+    this.node(n);
+  }
+  answered(id) { if (id === this.behind) { // nothing is behind: null, as after a hold
+    this.behind = null; const all = this.waiting.splice(0); for (const n of all) this.hand(n); } }
 }
 
 async function onFrame(wire, frame) {
@@ -68,10 +79,12 @@ async function onFrame(wire, frame) {
     online.set(number, { wire, link: link.toString('hex'), device: login.device, since: Date.now() });
     // The real one is far away. Baileys isn't ready yet for an answer that comes within a millisecond.
     await new Promise((done) => setTimeout(done, 60));
+    setTimeout(() => wire.hand({ tag: 'ib', attrs: { from: 's.whatsapp.net' }, content: [{ tag: 'offline', attrs: { count: '0' } }] }), 300);
     return wire.node({ tag: 'success', attrs: { t: String(Math.floor(Date.now() / 1000)), props: '27', companion_enc_static: 'x', lid: `9${number}@lid`, display_name: 'Rehearsal', location: 'atn' } });
   }
   const node = await decodeBinaryNode(wire.decrypt(frame));
   if (['ack', 'receipt'].includes(node.tag)) got.set(wire.number, [...(got.get(wire.number) || []), { tag: node.tag, attrs: node.attrs }]);
+  if (['ack', 'receipt'].includes(node.tag)) wire.answered(node.attrs.id);
   if (node.tag !== 'iq' || !['get', 'set'].includes(node.attrs.type)) return;
   const counts = Array.isArray(node.content) && node.content.some((c) => c.tag === 'count');
   wire.node({ tag: 'iq', attrs: { from: 's.whatsapp.net', type: 'result', id: node.attrs.id }, content: counts ? [{ tag: 'count', attrs: { value: '99' } }] : undefined });
@@ -103,12 +116,16 @@ http.createServer(async (q, r) => {
   const url = new URL(q.url, 'http://x'), number = url.searchParams.get('number');
   if (url.pathname === '/remove') { refuse.add(number); online.get(number)?.wire.ws.terminate(); }
   if (url.pathname === '/down') { down = url.searchParams.get('is') === '1'; if (down) for (const o of online.values()) o.wire.ws.terminate(); }
+  if (url.pathname === '/hold') {
+    if (url.searchParams.get('is') === '1') held.add(number);
+    else { held.delete(number); online.get(number)?.wire.answered(null); }
+  }
   r.setHeader('Content-Type', 'application/json');
   if (url.pathname === '/got') return r.end(JSON.stringify(got.get(number) || []));
   if (url.pathname === '/send') {
     let body = '';
     for await (const part of q) body += part;
-    online.get(number)?.wire.node(withBytes(JSON.parse(body)));
+    online.get(number)?.wire.hand(withBytes(JSON.parse(body)));
   }
   r.end(JSON.stringify([...online].map(([n, o]) => ({ number: n, link: o.link, device: o.device, logins: times.get(n) })).sort((a, b) => (a.number < b.number ? -1 : 1))));
 }).listen(Number(process.env.PORT_SEEN || 8081), () => console.log('the made-up WhatsApp is up'));

@@ -395,6 +395,7 @@ export class InstanceController {
       instance: {
         instanceName: instanceName,
         state: this.waMonitor.waInstances[instanceName]?.connectionStatus?.state,
+        arrivals: this.waMonitor.waInstances[instanceName]?.arrivals,
       },
     };
   }

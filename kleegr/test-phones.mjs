@@ -30,7 +30,7 @@ export async function connect(number, takesStatuses) {
   const creds = { ...initAuthCreds(), registered: true, me: { id: `${number}:5@s.whatsapp.net`, lid: `9${number}:5@lid`, name: 'Test' }, account: { details: Buffer.from('x'), accountSignatureKey: Buffer.alloc(32), accountSignature: Buffer.alloc(64), deviceSignature: Buffer.alloc(64) } };
   const keys = memory(), pre = [900, 901, 902, 903].map((id) => ({ id, pair: Curve.generateKeyPair() })); // far from the ones Baileys makes itself; each phone uses one up
   await keys.set({ 'pre-key': Object.fromEntries(pre.map(({ id, pair }) => [id, pair])) });
-  const sock = makeWASocket({ auth: { creds, keys }, logger: quiet, waWebSocketUrl: 'ws://localhost:18443', version: [2, 3000, 1030000000], fireInitQueries: false, shouldIgnoreJid: (jid) => !takesStatuses && isJidBroadcast(jid) });
+  const sock = makeWASocket({ auth: { creds, keys }, logger: quiet, waWebSocketUrl: 'ws://localhost:18443', version: [2, 3000, 1030000000], fireInitQueries: false, shouldSyncHistoryMessage: () => false, shouldIgnoreJid: (jid) => !takesStatuses && isJidBroadcast(jid) });
   const came = [];
   sock.ev.on('messages.upsert', ({ messages, type }) => came.push(...messages.map((m) => ({ ...m, how: type }))));
   await new Promise((done, no) => { sock.ev.on('connection.update', ({ connection, lastDisconnect }) => (connection === 'open' ? done() : connection === 'close' && no(lastDisconnect?.error))); });

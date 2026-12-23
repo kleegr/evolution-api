@@ -3,7 +3,8 @@
 # usage: rehearse.sh <old image> <new image> <part>    needs docker, node and MODULES (a node_modules with baileys and ws)
 # parts, each from a fresh old version: switch (old -> new, the watch, new -> old), away (a number drops afterwards),
 # unreachable (WhatsApp can't be reached during the switch), copy (a lost link comes back from the copy),
-# messages (what comes in, old against new), restart (the whole machine: database and key store too).
+# messages (what comes in, old against new), nothing (a number is connected and gets nothing: it must be named),
+# restart (the whole machine: database and key store too).
 set -euo pipefail
 OLD="$1"; NEW="$2"; PART="$3"; cd "$(dirname "$0")"; SWITCH="$PWD/../switch-image.sh"
 export TLS=${TLS:-$(mktemp -d)} MODULES KLEEGR_LINKS=${KLEEGR_LINKS:-$(mktemp -d)} KLEEGR_EVERY=2 KLEEGR_STEP=5
@@ -23,6 +24,9 @@ stored() { sql 'select i.name, i."connectionStatus", md5(s.creds::jsonb #>> '"'{
 schema() { docker compose exec -T postgres pg_dump -U evolution -d evolution -s | grep -v '^\\\(un\)\?restrict' | md5sum; sql 'select migration_name from _prisma_migrations order by 1' | md5sum; }
 # Sorted, because the key store gives them in any order it likes.
 chats() { local id; for id in $(sql 'select id from "Instance" order by name'); do docker compose exec -T redis redis-cli -n 6 --raw HGETALL "evolution:instance:$id" | paste - - | grep '^session-912' | sort | sed "s/^/$id /"; done; }
+# Messages can take 20 seconds after a sign-in: the program first waits for old history, as on the live server.
+stored_ids() { sql "select key->>'id' from \"Message\" where key->>'id' like '$1' order by 1" || true; }
+came() { for _ in $(seq 1 45); do [ "$(stored_ids "$1" | wc -l)" -ge "$2" ] && return 0; sleep 1; done; return 1; }
 wait_for() { for _ in $(seq 1 90); do [ "$(links | wc -l)" = "$1" ] && return 0; sleep 1; done; return 1; }
 up() { for _ in $(seq 1 90); do curl -sf -H 'apikey: rehearsal' localhost:8080/instance/fetchInstances >/dev/null && return 0; sleep 1; done; return 1; }
 
@@ -47,6 +51,12 @@ grep -q "All 4 numbers reconnected" /tmp/go.txt || fail "the switch didn't say a
 [ "$(stored | cut -d'|' -f1,2)" = "$STORED" ] || fail "the written-down states changed: $(stored)"
 [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/kleegr-calls/one/events)" = 401 ] || fail "calls aren't locked"
 ok "the same four links are back, the database has the same shape, chats' keys are untouched, calls are off"
+
+say "A real message to every number: connected isn't enough"
+node talk.mjs "$MODULES/.." EACH; came 'EACH_' 4 || fail "not every number got its message: $(stored_ids 'EACH_')"
+[ "$(sql "select count(distinct \"instanceId\") from \"Message\" where key->>'id' like 'EACH_'")" = 4 ] || fail "not one a number"
+bash "$SWITCH" arrived | tee /tmp/arrived.txt; [ "$(grep -c "all that waited: yes *came in: 1 *written down: 1" /tmp/arrived.txt)" = 4 ] || fail "the look at what arrived doesn't say so"
+ok "each of the four numbers got a message, and the script shows it"
 
 say "The 30-minute watch, sped up"
 for _ in $(seq 1 240); do grep -q RESULT "$DIR/kleegr-watch.log" 2>/dev/null && break; sleep 1; done
@@ -100,15 +110,25 @@ if part messages; then
 # What the server wrote down: the message's id, and whether its secret came along.
 rows() { sql "select key->>'id', (message->'messageContextInfo'->'messageSecret') is not null, message->'extendedTextMessage'->>'backgroundArgb' from \"Message\" where key->>'id' like '%$1' order by 1" || true; }
 say "The old version: a hello, a status, and what the own phone sends"
-node talk.mjs "$MODULES/.." OLD; sleep 3; rows OLD
+node talk.mjs "$MODULES/.." OLD; came "%OLD" 3 || true; sleep 2; rows OLD
 [ "$(rows OLD)" = "$(printf 'AGAINOLD|f|\nHELLOOLD|f|\nPHONEOLD|f|')" ] || fail "the old version isn't what we think it is"
 ok "before: the status is thrown away, the own phone's message has no secret"
 bash "$SWITCH" go "${NEW##*:}" | tail -1; wait_for 4 || fail "the numbers aren't back"
 say "The new version: the same"
-node talk.mjs "$MODULES/.." NEW; sleep 3; rows NEW
+node talk.mjs "$MODULES/.." NEW; came "%NEW" 4 || true; sleep 2; rows NEW
 [ "$(rows NEW)" = "$(printf 'AGAINNEW|f|\nHELLONEW|f|\nPHONENEW|t|\nSTATUSNEW|f|4278881656')" ] || fail "the new version doesn't do what it should"
 [ "$(links)" = "$LINKS" ] || fail "other links than before"
 ok "after: the status comes in with its colour, only where the number takes them; the secret is there; the rest as before"
+fi
+
+if part nothing; then
+say "One number connects and gets nothing, because WhatsApp holds everything back"
+curl -s "localhost:8081/hold?number=15550000003&is=1" >/dev/null
+bash "$SWITCH" go "${NEW##*:}" | tee /tmp/go.txt
+grep -q "All 4 numbers reconnected" /tmp/go.txt || fail "it isn't even connected"
+grep -q "^LOOK: connected, but WhatsApp still holds messages back for: three$" /tmp/go.txt || fail "nobody would have noticed"
+curl -s "localhost:8081/hold?number=15550000003&is=0" >/dev/null
+ok "the number that gets nothing is named, the others aren't"
 fi
 
 if part restart; then
