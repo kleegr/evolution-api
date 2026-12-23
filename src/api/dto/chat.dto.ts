@@ -123,6 +123,8 @@ export class UpdateMessageDto extends Metadata {
   number: string;
   key: proto.IMessageKey;
   text: string;
+  /** Kleegr: the same words with their tags, see kleegrEditTags. */
+  tagged?: { text: string; mentioned: string[] };
 }
 
 export class BlockUserDto {

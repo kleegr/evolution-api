@@ -16,14 +16,17 @@ COPY ./tsup.config.ts ./
 RUN npm ci --silent
 
 # Kleegr: Baileys rc.9 with contacts' statuses taken in and always answered, notes for our devices
-# taken from the own phone only, and the secret of its messages kept; each tried with real encryption.
+# taken from the own phone only, the secret of its messages kept, and an edit or a delete sent again as what
+# it is; each tried with real encryption.
 COPY ./kleegr/patch-baileys-*.cjs ./kleegr/test-baileys-status-ack.cjs ./kleegr/test-*.mjs ./kleegr/
 COPY ./kleegr/rehearsal/fake-whatsapp.mjs ./kleegr/rehearsal/
 RUN node ./kleegr/patch-baileys-status-ack.cjs /evolution/node_modules/baileys && \
     node ./kleegr/patch-baileys-own-phone.cjs /evolution/node_modules/baileys && \
+    node ./kleegr/patch-baileys-send-again.cjs /evolution/node_modules/baileys && \
     node ./kleegr/test-baileys-status-ack.cjs /evolution/node_modules/baileys/lib/Socket/messages-recv.js && \
     node ./kleegr/test-statuses-come-in.mjs /evolution && \
-    node ./kleegr/test-own-phone.mjs /evolution
+    node ./kleegr/test-own-phone.mjs /evolution && \
+    node ./kleegr/test-send-again.mjs /evolution
 
 COPY ./src ./src
 

@@ -26,11 +26,11 @@ const memory = () => {
   return keys;
 };
 
-export async function connect(number, takesStatuses) {
+export async function connect(number, takesStatuses, more = {}) {
   const creds = { ...initAuthCreds(), registered: true, me: { id: `${number}:5@s.whatsapp.net`, lid: `9${number}:5@lid`, name: 'Test' }, account: { details: Buffer.from('x'), accountSignatureKey: Buffer.alloc(32), accountSignature: Buffer.alloc(64), deviceSignature: Buffer.alloc(64) } };
   const keys = memory(), pre = [900, 901, 902, 903].map((id) => ({ id, pair: Curve.generateKeyPair() })); // far from the ones Baileys makes itself; each phone uses one up
   await keys.set({ 'pre-key': Object.fromEntries(pre.map(({ id, pair }) => [id, pair])) });
-  const sock = makeWASocket({ auth: { creds, keys }, logger: quiet, waWebSocketUrl: 'ws://localhost:18443', version: [2, 3000, 1030000000], fireInitQueries: false, shouldSyncHistoryMessage: () => false, shouldIgnoreJid: (jid) => !takesStatuses && isJidBroadcast(jid) });
+  const sock = makeWASocket({ auth: { creds, keys }, logger: quiet, waWebSocketUrl: 'ws://localhost:18443', version: [2, 3000, 1030000000], fireInitQueries: false, shouldSyncHistoryMessage: () => false, shouldIgnoreJid: (jid) => !takesStatuses && isJidBroadcast(jid), ...more });
   const came = [];
   sock.ev.on('messages.upsert', ({ messages, type }) => came.push(...messages.map((m) => ({ ...m, how: type }))));
   await new Promise((done, no) => { sock.ev.on('connection.update', ({ connection, lastDisconnect }) => (connection === 'open' ? done() : connection === 'close' && no(lastDisconnect?.error))); });
@@ -68,6 +68,35 @@ export async function writer(jid, to) {
   return async (id, message, attrs = {}) => {
     await send(to, { tag: 'message', attrs: { from: jid, type: 'text', id, t: now(), ...attrs }, content: [await seal(message)] });
     await wait(900);
+  };
+}
+
+/** Somebody's WhatsApp (one of their devices) that a number can write to: it gets what was sent to it, and asks again. */
+export async function reader(pn, lid, device, to) {
+  const creds = { ...initAuthCreds(), me: { id: `${pn}:${device}@s.whatsapp.net`, lid: `${lid}:${device}@lid` } };
+  const keys = memory(), pre = Array.from({ length: 30 }, (_, i) => ({ id: 100 + i, pair: Curve.generateKeyPair() }));
+  await keys.set({ 'pre-key': Object.fromEntries(pre.map(({ id, pair }) => [id, pair])) });
+  const signal = makeLibSignalRepository({ creds, keys }, quiet), text = (b) => Buffer.from(b).toString('base64');
+  const { signedIdentityKey: identity, signedPreKey: signed, registrationId } = creds;
+  await fetch(`${WHATSAPP}/phone?number=${pn}`, { method: 'POST', body: JSON.stringify({ lid: `${lid}@lid`, device, registrationId, identity: text(identity.public), signed: { id: signed.keyId, key: text(signed.keyPair.public), signature: text(signed.signature) }, pre: pre.map(({ id, pair }) => ({ id, key: text(pair.public) })) }) });
+  const from = to.creds.me.id, mine = [creds.me.id, creds.me.lid];
+  const sent = async () => (await fetch(`${WHATSAPP}/sent?number=${to.number}`)).json();
+  /** Opens one that came for this device alone, as every first one in a chat and everything sent again does. */
+  const open = async (node) => {
+    const enc = node.content.find((c) => c.tag === 'enc' && c.attrs.type !== 'skmsg') || node.content.find((c) => c.tag === 'participants')?.content.find((c) => mine.includes(c.attrs.jid))?.content.find((c) => c.tag === 'enc');
+    return B.proto.Message.decode(B.unpadRandomMax16(await signal.decryptMessage({ jid: from, type: enc.attrs.type, ciphertext: Buffer.from(enc.content.b64, 'base64') })));
+  };
+  let asked = 0;
+  return {
+    sent, open,
+    /** "I can't read this one": what came for it, opened, with the marks on the outside. Null when nothing came. */
+    askAgain: async (id, chat = `${pn}@s.whatsapp.net`, wasIn = 'pn') => {
+      const before = (await sent()).length, me = wasIn === 'lid' ? creds.me.lid : creds.me.id, group = chat.endsWith('@g.us');
+      await send(to, { tag: 'receipt', attrs: { from: group ? chat : me, ...(group && { participant: me }), type: 'retry', id, t: now() }, content: [{ tag: 'retry', attrs: { count: '1', id, t: now(), v: '1' } }, { tag: 'registration', attrs: {}, content: b64(Buffer.from([0, 0, 0, ++asked])) }] });
+      await wait(1500);
+      const again = (await sent()).slice(before).find((n) => n.attrs.id === id);
+      return again ? { attrs: again.attrs, message: await open(again) } : null;
+    },
   };
 }
 export const answers = async (n) => (await fetch(`${WHATSAPP}/got?number=${n.number}`)).json();

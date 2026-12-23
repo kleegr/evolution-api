@@ -156,6 +156,8 @@ import { v4 } from 'uuid';
 
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { Arrivals, countArrivals } from './kleegrArrivals';
+import { kleegrEditTags } from './kleegrEditTags';
+import { fromRow, keep, kept, KEPT_SECONDS, keptKey } from './kleegrSendAgain';
 import { attachKleegrCalls, detachKleegrCalls } from './voiceCalls/kleegrCalls';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
@@ -528,6 +530,28 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  /** Kleegr: a device asks for a message of ours again, see kleegrSendAgain. Nothing is sent when we don't have it. */
+  private async messageToSendAgain(key: proto.IMessageKey): Promise<proto.IMessage | undefined> {
+    try {
+      const row: any = await this.getMessage(key, true);
+      if (row?.message) return fromRow(row);
+      return kept(await this.baileysCache.get(keptKey(this.instanceId, key.id)));
+    } catch (error) {
+      this.logger.error(error);
+      return undefined;
+    }
+  }
+
+  /** It has gone out already, so nothing that fails here may look as if it hadn't. */
+  private keepToSendAgain(sent?: WAMessage) {
+    try {
+      const sealed = sent?.key?.id && keep(sent.message);
+      if (sealed) void this.baileysCache.set(keptKey(this.instanceId, sent.key.id), sealed, KEPT_SECONDS);
+    } catch (error) {
+      this.logger.error(error);
+    }
+  }
+
   private async getMessage(key: proto.IMessageKey, full = false) {
     try {
       // Use raw SQL to avoid JSON path issues
@@ -654,7 +678,7 @@ export class BaileysStartupService extends ChannelStartupService {
       },
       msgRetryCounterCache: this.msgRetryCounterCache,
       generateHighQualityLinkPreview: true,
-      getMessage: async (key) => (await this.getMessage(key)) as Promise<proto.IMessage>,
+      getMessage: (key) => this.messageToSendAgain(key),
       ...browserOptions,
       markOnlineOnConnect: this.localSettings.alwaysOnline,
       retryRequestDelayMs: 350,
@@ -3896,6 +3920,7 @@ export class BaileysStartupService extends ChannelStartupService {
           ? ({ statusJidList } as unknown as MiscMessageGenerationOptions)
           : undefined;
       const response = await this.client.sendMessage(key.remoteJid, { delete: key }, options);
+      this.keepToSendAgain(response);
       if (response) {
         const messageId = response.message?.protocolMessage?.key?.id;
         if (messageId) {
@@ -4281,6 +4306,10 @@ export class BaileysStartupService extends ChannelStartupService {
   public async updateMessage(data: UpdateMessageDto) {
     const jid = createJid(data.number);
 
+    // Kleegr: an edit keeps its tags. `tagged` holds the same words with "@<number>" for each tag, and who that is.
+    const mentions = kleegrEditTags(data.tagged);
+    if (mentions.length) data = { ...data, text: data.tagged.text };
+
     const options = await this.formatUpdateMessage(data);
 
     if (!options) {
@@ -4301,7 +4330,12 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      const messageSent = await this.client.sendMessage(jid, { ...(options as any), edit: data.key });
+      const messageSent = await this.client.sendMessage(jid, {
+        ...(options as any),
+        ...(mentions.length ? { mentions } : {}),
+        edit: data.key,
+      });
+      this.keepToSendAgain(messageSent);
       if (messageSent) {
         const editedMessage =
           messageSent?.message?.protocolMessage || messageSent?.message?.editedMessage?.message?.protocolMessage;
@@ -4330,7 +4364,10 @@ export class BaileysStartupService extends ChannelStartupService {
             }
 
             if (oldMessage.messageType === 'conversation' || oldMessage.messageType === 'extendedTextMessage') {
-              oldMessage.message.conversation = data.text;
+              // Kleegr: the new words everywhere the old ones stand (an edit made on the phone has them here).
+              const { extendedTextMessage, conversation } = oldMessage.message;
+              if (extendedTextMessage) extendedTextMessage.text = data.text;
+              if (!extendedTextMessage || typeof conversation === 'string') oldMessage.message.conversation = data.text;
             } else {
               oldMessage.message[oldMessage.messageType].caption = data.text;
             }

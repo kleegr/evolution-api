@@ -4,7 +4,7 @@
 # parts, each from a fresh old version: switch (old -> new, the watch, new -> old), away (a number drops afterwards),
 # unreachable (WhatsApp can't be reached during the switch), copy (a lost link comes back from the copy),
 # messages (what comes in, old against new), nothing (a number is connected and gets nothing: it must be named),
-# restart (the whole machine: database and key store too).
+# again (somebody's WhatsApp Web asks for messages again, old against new), restart (the whole machine: database and key store too).
 set -euo pipefail
 OLD="$1"; NEW="$2"; PART="$3"; cd "$(dirname "$0")"; SWITCH="$PWD/../switch-image.sh"
 export TLS=${TLS:-$(mktemp -d)} MODULES KLEEGR_LINKS=${KLEEGR_LINKS:-$(mktemp -d)} KLEEGR_EVERY=2 KLEEGR_STEP=5
@@ -129,6 +129,26 @@ grep -q "All 4 numbers reconnected" /tmp/go.txt || fail "it isn't even connected
 grep -q "^LOOK: connected, but WhatsApp still holds messages back for: three$" /tmp/go.txt || fail "nobody would have noticed"
 curl -s "localhost:8081/hold?number=15550000003&is=0" >/dev/null
 ok "the number that gets nothing is named, the others aren't"
+fi
+
+if part again; then
+say "The old version: somebody's WhatsApp Web asks for each message again"
+node again.mjs "$MODULES/.." 15550000009 | grep -v Closing | tee /tmp/old.txt
+grep -qF 'edit | first: edit of the words: Moshe at 4 mark 1 | again: ""' /tmp/old.txt && grep -qF 'gone | first: delete of the wrong one mark 7 | again: ""' /tmp/old.txt || fail "the old version isn't what we think it is"
+ok "before: an edit and a delete are answered with an empty message"
+bash "$SWITCH" go "${NEW##*:}" | tail -1; wait_for 4 || fail "the numbers aren't back"
+say "The new version: the same"
+node again.mjs "$MODULES/.." 15550000008 | grep -v Closing | tee /tmp/new.txt
+diff /tmp/new.txt - <<'END' || fail "the new version doesn't do what it should"
+words | first: "Come at 3" | again: "@15550000008 at 4"
+photo | first: photo "us" key of 32 bytes | again: photo "us" key of 32 bytes, the same photo
+reply | first: "All of us" quoting "Come at 3" | again: "All of us" quoting "Come at 3"
+edit | first: edit of the words: @15550000008 at 4 with a tag mark 1 | again: edit of the words: @15550000008 at 4 with a tag mark 1
+gone | first: delete of the wrong one mark 7 | again: delete of the wrong one mark 7
+wrong | first: "Wrong chat" | again: nothing came
+END
+sql "select message->>'conversation', message->'extendedTextMessage' is null from \"Message\" where message->>'conversation' like '%at 4' order by 1"
+ok "after: each comes again as it was, an edit keeps its tag, and what was deleted stays away"
 fi
 
 if part restart; then
