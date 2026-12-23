@@ -19,9 +19,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [switch, away, unreachable, copy]
+        part: [switch, away, unreachable, copy, messages, restart]
     env:
-      OLD: ghcr.io/kleegr/evolution-api:kleegr-9f27717
+      OLD: ghcr.io/kleegr/evolution-api:kleegr-6872d5f
     steps:
       - uses: actions/checkout@v5
         with:

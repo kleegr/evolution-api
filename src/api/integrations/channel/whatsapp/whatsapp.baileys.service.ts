@@ -2255,6 +2255,13 @@ export class BaileysStartupService extends ChannelStartupService {
       );
     }
 
+    // kleegr: the heart under a contact's status goes to that contact only.
+    if (sender === 'status@broadcast' && message['reactionMessage']) {
+      const { key, text } = message['reactionMessage'];
+      if (!key.participant) throw new BadRequestException('Whose status is it? "participant" is missing in the key');
+      return await this.client.sendMessage(sender, { react: { text, key } }, { statusJidList: [key.participant] });
+    }
+
     if (sender === 'status@broadcast') {
       let jidList;
       if (message['status'].option.allContacts) {
@@ -4113,7 +4120,8 @@ export class BaileysStartupService extends ChannelStartupService {
       await this.client.updateLastSeenPrivacy(settings.last);
       await this.client.updateGroupsAddPrivacy(settings.groupadd);
 
-      this.reloadConnection();
+      // kleegr: ask for the new settings instead of connecting the number again.
+      await this.client.fetchPrivacySettings(true);
 
       return {
         update: 'success',
@@ -4202,8 +4210,6 @@ export class BaileysStartupService extends ChannelStartupService {
 
       await this.client.updateProfilePicture(this.instance.wuid, pic);
 
-      this.reloadConnection();
-
       return { update: 'success' };
     } catch (error) {
       throw new InternalServerErrorException('Error updating profile picture', error.toString());
@@ -4213,8 +4219,6 @@ export class BaileysStartupService extends ChannelStartupService {
   public async removeProfilePicture() {
     try {
       await this.client.removeProfilePicture(this.instance.wuid);
-
-      this.reloadConnection();
 
       return { update: 'success' };
     } catch (error) {
@@ -4846,7 +4850,8 @@ export class BaileysStartupService extends ChannelStartupService {
     if (messageRaw.message.extendedTextMessage) {
       messageRaw.messageType = 'conversation';
       messageRaw.message.conversation = messageRaw.message.extendedTextMessage.text;
-      delete messageRaw.message.extendedTextMessage;
+      // kleegr: a text status keeps it, because its colour and letters are in there.
+      if (message.key.remoteJid !== 'status@broadcast') delete messageRaw.message.extendedTextMessage;
     }
 
     if (messageRaw.message.documentWithCaptionMessage) {

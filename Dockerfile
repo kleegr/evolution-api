@@ -15,19 +15,21 @@ COPY ./tsup.config.ts ./
 
 RUN npm ci --silent
 
-# Kleegr: contacts' statuses come as a "status" stanza of their own. Take them in (live and
-# from the backlog) for the numbers that take statuses, and always answer them.
-COPY ./kleegr/patch-baileys-status-ack.cjs ./kleegr/test-baileys-status-ack.cjs ./kleegr/test-statuses-come-in.mjs ./kleegr/
+# Kleegr: Baileys rc.9 with contacts' statuses taken in and always answered, notes for our devices
+# taken from the own phone only, and the secret of its messages kept; each tried with real encryption.
+COPY ./kleegr/patch-baileys-*.cjs ./kleegr/test-baileys-status-ack.cjs ./kleegr/test-*.mjs ./kleegr/
 COPY ./kleegr/rehearsal/fake-whatsapp.mjs ./kleegr/rehearsal/
 RUN node ./kleegr/patch-baileys-status-ack.cjs /evolution/node_modules/baileys && \
+    node ./kleegr/patch-baileys-own-phone.cjs /evolution/node_modules/baileys && \
     node ./kleegr/test-baileys-status-ack.cjs /evolution/node_modules/baileys/lib/Socket/messages-recv.js && \
-    node ./kleegr/test-statuses-come-in.mjs /evolution
+    node ./kleegr/test-statuses-come-in.mjs /evolution && \
+    node ./kleegr/test-own-phone.mjs /evolution
 
 COPY ./src ./src
 
 # Kleegr: check the group refresh guard (old server's group-backoff patch) before building.
-COPY ./kleegr/test-group-backoff.cjs ./kleegr/test-status-receipt.cjs ./kleegr/test-calls.cjs ./kleegr/
-RUN node ./kleegr/test-group-backoff.cjs && node ./kleegr/test-status-receipt.cjs && node ./kleegr/test-calls.cjs
+COPY ./kleegr/test-group-backoff.cjs ./kleegr/test-status-receipt.cjs ./kleegr/test-status-extras.cjs ./kleegr/test-calls.cjs ./kleegr/
+RUN node ./kleegr/test-group-backoff.cjs && node ./kleegr/test-status-receipt.cjs && node ./kleegr/test-status-extras.cjs && node ./kleegr/test-calls.cjs
 COPY ./public ./public
 COPY ./prisma ./prisma
 COPY ./manager ./manager

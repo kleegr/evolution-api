@@ -2,10 +2,12 @@
 # The whole update, with the real old and new programs, a real database and key store, and a made-up WhatsApp:
 # usage: rehearse.sh <old image> <new image> <part>    needs docker, node and MODULES (a node_modules with baileys and ws)
 # parts, each from a fresh old version: switch (old -> new, the watch, new -> old), away (a number drops afterwards),
-# unreachable (WhatsApp can't be reached during the switch), copy (a lost link comes back from the copy).
+# unreachable (WhatsApp can't be reached during the switch), copy (a lost link comes back from the copy),
+# messages (what comes in, old against new), restart (the whole machine: database and key store too).
 set -euo pipefail
 OLD="$1"; NEW="$2"; PART="$3"; cd "$(dirname "$0")"; SWITCH="$PWD/../switch-image.sh"
 export TLS=${TLS:-$(mktemp -d)} MODULES KLEEGR_LINKS=${KLEEGR_LINKS:-$(mktemp -d)} KLEEGR_EVERY=2 KLEEGR_STEP=5
+export KEPT="$TLS/numbers.json" SEEN=http://localhost:8081
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -keyout "$TLS/key.pem" -out "$TLS/cert.pem" -subj /CN=web.whatsapp.com -addext "subjectAltName=DNS:web.whatsapp.com" 2>/dev/null
 chmod 644 "$TLS"/*
 sed -i "s#image: ghcr.io/kleegr/evolution-api:.*#image: $OLD#" docker-compose.yaml
@@ -92,5 +94,30 @@ docker compose exec -T postgres pg_restore -a -t Session -f - < "$COPY/database.
 docker compose start evolution-api >/dev/null 2>&1; up; wait_for 4 || fail "the copy doesn't bring the link back: $(seen)"
 [ "$(links)" = "$LINKS" ] || fail "another link than before"
 ok "the copy brings a lost link back, with no new scan"
+fi
+
+if part messages; then
+# What the server wrote down: the message's id, and whether its secret came along.
+rows() { sql "select key->>'id', (message->'messageContextInfo'->'messageSecret') is not null, message->'extendedTextMessage'->>'backgroundArgb' from \"Message\" where key->>'id' like '%$1' order by 1"; }
+say "The old version: a hello, a status, and what the own phone sends"
+node talk.mjs "$MODULES/.." OLD; sleep 3; rows OLD
+[ "$(rows OLD)" = "$(printf 'AGAINOLD|f|\nHELLOOLD|f|\nPHONEOLD|f|')" ] || fail "the old version isn't what we think it is"
+ok "before: the status is thrown away, the own phone's message has no secret"
+bash "$SWITCH" go "${NEW##*:}" | tail -1; wait_for 4 || fail "the numbers aren't back"
+say "The new version: the same"
+node talk.mjs "$MODULES/.." NEW; sleep 3; rows NEW
+[ "$(rows NEW)" = "$(printf 'AGAINNEW|f|\nHELLONEW|f|\nPHONENEW|t|\nSTATUSNEW|f|4278881656')" ] || fail "the new version doesn't do what it should"
+[ "$(links)" = "$LINKS" ] || fail "other links than before"
+ok "after: the status comes in with its colour, only where the number takes them; the secret is there; the rest as before"
+fi
+
+if part restart; then
+bash "$SWITCH" go "${NEW##*:}" | tail -1; wait_for 4 || fail "the numbers aren't back"; CHATS=$(chats)
+say "The whole machine restarts: the program, the database and the key store go down and come up"
+docker compose stop evolution-api redis postgres >/dev/null 2>&1; docker compose start postgres redis >/dev/null 2>&1; sleep 3; docker compose start evolution-api >/dev/null 2>&1
+wait_for 4 || fail "the numbers didn't return: $(seen)"
+[ "$(links)" = "$LINKS" ] || fail "other links than before"
+[ "$(chats)" = "$CHATS" ] || { diff <(echo "$CHATS") <(chats); fail "the chats' keys changed"; }
+ok "the same links are back after a restart of everything"
 fi
 echo; echo "PASSED: $PART"
