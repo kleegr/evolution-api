@@ -19,9 +19,9 @@ for (const [i, name] of names.entries()) {
   const row = JSON.stringify(JSON.stringify(creds, BufferJSON.replacer)).replaceAll("'", "''");
   sql += `DELETE FROM "Session" WHERE "sessionId"='${id}'; INSERT INTO "Session"(id,"sessionId",creds) VALUES ('s${i}','${id}','${row}');\n`;
   sql += `UPDATE "Instance" SET "connectionStatus"='${i === 4 ? 'close' : 'open'}' WHERE id='${id}';\n`;
-  // One-time keys, so that somebody can write to it; and only the first number takes statuses.
+  // One-time keys (twice encoded as well), so that somebody can write to it; and only the first number takes statuses.
   const pre = [900, 901, 902, 903, 904, 905].map((id) => ({ id, pair: Curve.generateKeyPair() }));
-  for (const { id: k, pair } of pre) inside('redis', ['redis-cli', '-n', '6', '-x', 'HSET', `evolution:instance:${id}`, `pre-key-${k}`], JSON.stringify(pair, BufferJSON.replacer));
+  for (const { id: k, pair } of pre) inside('redis', ['redis-cli', '-n', '6', '-x', 'HSET', `evolution:instance:${id}`, `pre-key-${k}`], JSON.stringify(JSON.stringify(pair, BufferJSON.replacer)));
   kept[name] = { number, creds, pre };
   if (i === 0) await api(`/settings/set/${name}`, { rejectCall: false, groupsIgnore: false, alwaysOnline: false, readMessages: false, readStatus: true, syncFullHistory: false });
   // A few keys of chats, where the live server keeps them.
