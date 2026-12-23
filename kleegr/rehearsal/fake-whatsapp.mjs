@@ -1,7 +1,8 @@
 // A made-up WhatsApp for rehearsals: enough of its login for a linked number to
 // come online, and nothing else. No real number, message or key is ever in here.
 // It answers on wss://web.whatsapp.com inside the rehearsal's own network only.
-// GET /seen on port 8081 says who is signed in, and with which link.
+// GET /seen on port 8081 says who is signed in, and with which link. POST /send?number= sends that
+// number one stanza (bytes as {"b64"}), GET /got?number= lists the acks and receipts it answered with.
 import { createRequire } from 'module';
 import http from 'http';
 import https from 'https';
@@ -19,6 +20,7 @@ const online = new Map(); // the number -> { link, since, times }
 const times = new Map();
 const refuse = new Set(); // numbers whose link "was removed on the phone"
 let down = false;
+const got = new Map(); // the number -> its acks and receipts
 
 const iv = (n) => { const b = Buffer.alloc(12); b.writeUInt32BE(n, 8); return b; };
 
@@ -69,13 +71,14 @@ async function onFrame(wire, frame) {
     return wire.node({ tag: 'success', attrs: { t: String(Math.floor(Date.now() / 1000)), props: '27', companion_enc_static: 'x', lid: `9${number}@lid`, display_name: 'Rehearsal', location: 'atn' } });
   }
   const node = await decodeBinaryNode(wire.decrypt(frame));
+  if (['ack', 'receipt'].includes(node.tag)) got.set(wire.number, [...(got.get(wire.number) || []), { tag: node.tag, attrs: node.attrs }]);
   if (node.tag !== 'iq' || !['get', 'set'].includes(node.attrs.type)) return;
   const counts = Array.isArray(node.content) && node.content.some((c) => c.tag === 'count');
   wire.node({ tag: 'iq', attrs: { from: 's.whatsapp.net', type: 'result', id: node.attrs.id }, content: counts ? [{ tag: 'count', attrs: { value: '99' } }] : undefined });
 }
 
-const tls = { key: fs.readFileSync(process.env.TLS_KEY), cert: fs.readFileSync(process.env.TLS_CERT) };
-const web = https.createServer(tls, (q, r) => (q.url === '/sw.js' ? r.end('"client_revision":1030000000') : r.writeHead(404).end()));
+// Without a certificate (a test on one computer) it speaks plain ws.
+const web = (process.env.TLS_KEY ? https : http).createServer(process.env.TLS_KEY ? { key: fs.readFileSync(process.env.TLS_KEY), cert: fs.readFileSync(process.env.TLS_CERT) } : {}, (q, r) => (q.url === '/sw.js' ? r.end('"client_revision":1030000000') : r.writeHead(404).end()));
 new WebSocketServer({ server: web }).on('connection', (ws) => {
   if (down) return ws.terminate();
   const wire = new Wire(ws);
@@ -95,10 +98,17 @@ new WebSocketServer({ server: web }).on('connection', (ws) => {
 });
 web.listen(Number(process.env.PORT || 443));
 
-http.createServer((q, r) => {
+const withBytes = (n) => ({ ...n, content: Array.isArray(n.content) ? n.content.map(withBytes) : n.content?.b64 ? Buffer.from(n.content.b64, 'base64') : n.content });
+http.createServer(async (q, r) => {
   const url = new URL(q.url, 'http://x'), number = url.searchParams.get('number');
   if (url.pathname === '/remove') { refuse.add(number); online.get(number)?.wire.ws.terminate(); }
   if (url.pathname === '/down') { down = url.searchParams.get('is') === '1'; if (down) for (const o of online.values()) o.wire.ws.terminate(); }
   r.setHeader('Content-Type', 'application/json');
+  if (url.pathname === '/got') return r.end(JSON.stringify(got.get(number) || []));
+  if (url.pathname === '/send') {
+    let body = '';
+    for await (const part of q) body += part;
+    online.get(number)?.wire.node(withBytes(JSON.parse(body)));
+  }
   r.end(JSON.stringify([...online].map(([n, o]) => ({ number: n, link: o.link, device: o.device, logins: times.get(n) })).sort((a, b) => (a.number < b.number ? -1 : 1))));
 }).listen(Number(process.env.PORT_SEEN || 8081), () => console.log('the made-up WhatsApp is up'));
