@@ -33,6 +33,11 @@ case "$*" in
   "compose -f "*) sed -n 's/.*image: //p' "$3" > "$B/image"; echo 0 > "$B/asked"; echo "up $(cat "$B/image")" >> "$B/log" ;;
   "ps --format {{.ID}} {{.Image}}") echo "c1 $IMG" ;;
   "ps -q --filter name="*) echo c1 ;;
+  "ps -q --filter label=com.docker.compose.project=srv") printf 'c1\npg\nredis\n' ;;
+  "inspect -f {{.Name}}: comes up"*) echo "/${*: -1}: comes up by itself: always" ;;
+  "inspect -f key store keeps"*) echo "key store keeps on the disk: /data" ;;
+  "exec redis redis-cli config get appendonly") printf 'appendonly\nyes\n' ;;
+  "exec redis redis-cli "*) printf 'x\n1\n' ;;
   "inspect -f {{.Config.Image}} c1") echo "$IMG" ;;
   "inspect -f {{.Name}} c1") echo /evo ;;
   "inspect -f {{.RestartCount}} c1") if new && [ "$PLAN" = crashes ] && [ "$(cat "$B/asked")" -gt 4 ]; then echo 2; else echo 0; fi ;;
@@ -88,6 +93,7 @@ rehearse "it stops answering" silent "All 3 numbers reconnected" "it stopped ans
 rehearse "it crashes and restarts" crashes "All 3 numbers reconnected" "it crashed and restarted). The old version is back on" 0000001 > "$OUT/it-crashes-and-restarts" 2>&1 &
 rehearse "too little disk space" full_disk "too little free disk space. Nothing changed" "" 0000001 > "$OUT/too-little-disk-space" 2>&1 &
 rehearse "looking changes nothing and copies nothing" good "looked only. Nothing changed" "" 0000001 look > "$OUT/looking-changes-nothing" 2>&1 &
+rehearse "looking at the machine changes nothing" good "key store, config get appendonly: yes" "" 0000001 machine > "$OUT/looking-at-the-machine" 2>&1 &
 wait
 cat "$OUT"/*
 ! grep -q "^FAIL" "$OUT"/* && [ "$(grep -h "^PASS" "$OUT"/* | wc -l)" = "$(grep -c '^rehearse "' "$0")" ]

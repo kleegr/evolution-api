@@ -98,9 +98,10 @@ fi
 
 if part messages; then
 # What the server wrote down: the message's id, and whether its secret came along.
-rows() { sql "select key->>'id', (message->'messageContextInfo'->'messageSecret') is not null, message->'extendedTextMessage'->>'backgroundArgb' from \"Message\" where key->>'id' like '%$1' order by 1"; }
+rows() { sql "select key->>'id', (message->'messageContextInfo'->'messageSecret') is not null, message->'extendedTextMessage'->>'backgroundArgb' from \"Message\" where key->>'id' like '%$1' order by 1" || true; }
+heard() { docker compose logs --no-log-prefix --since 40s evolution-api | tail -"${1:-60}"; }
 say "The old version: a hello, a status, and what the own phone sends"
-node talk.mjs "$MODULES/.." OLD; sleep 3; rows OLD
+node talk.mjs "$MODULES/.." OLD; sleep 3; rows OLD; heard 200
 [ "$(rows OLD)" = "$(printf 'AGAINOLD|f|\nHELLOOLD|f|\nPHONEOLD|f|')" ] || fail "the old version isn't what we think it is"
 ok "before: the status is thrown away, the own phone's message has no secret"
 bash "$SWITCH" go "${NEW##*:}" | tail -1; wait_for 4 || fail "the numbers aren't back"

@@ -8,6 +8,7 @@
 #   go     : make that copy, compare, switch, test, and put the old image back by itself if anything is off,
 #            then keep watching for 30 minutes and still put it back if a number drops
 #   result : what the 30 minutes showed, change nothing
+#   machine: what a restart of the whole machine would meet, change nothing
 #   look   : what go would start from (every number, its state, free disk space), change nothing
 # The new image is the second word: ... | bash -s go kleegr-<commit>
 set -euo pipefail
@@ -223,8 +224,29 @@ case "$MODE" in
       echo keep_watch; } > "$WATCH"
     nohup setsid bash "$WATCH" > "$DIR/kleegr-watch.log" 2>&1 < /dev/null &
     echo "RESULT: switched. All $(howmany "$BEFORE") numbers reconnected. Watching for 30 more minutes by itself." ;;
+  machine)
+    # The database and the key store go down with the machine: they must come up by themselves, and
+    # the key store must write its keys to the disk, or every number would need a new scan.
+    PROJECT=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' "$CID")
+    for c in $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT"); do
+      docker inspect -f '{{.Name}}: comes up by itself: {{.HostConfig.RestartPolicy.Name}}' "$c" | sed 's#^/##'
+    done
+    echo "docker itself comes up with the machine: $(systemctl is-enabled docker 2>/dev/null || echo unknown)"
+    REDIS_URI=$(docker exec "$CID" printenv CACHE_REDIS_URI 2>/dev/null || true)
+    if [[ "$REDIS_URI" =~ ^redis://(([^:@]*):([^@]*)@)?([^:/]+) ]]; then
+      PASS="${BASH_REMATCH[3]}"
+      RD=$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=${BASH_REMATCH[4]}" | head -1)
+      [ -z "$RD" ] || for what in "config get appendonly" "config get save" "config get dir" lastsave; do
+        echo "key store, $what: $(docker exec ${PASS:+-e REDISCLI_AUTH="$PASS"} "$RD" redis-cli $what 2>/dev/null | tail -1)"
+      done
+      [ -z "$RD" ] || docker inspect -f 'key store keeps on the disk: {{range .Mounts}}{{.Destination}} {{end}}' "$RD"
+    fi
+    echo "the system asks for a restart: $([ -f /var/run/reboot-required ] && echo yes || echo no)"
+    WAITING=$(apt list --upgradable 2>/dev/null | grep upgradable || true)
+    echo "updates waiting: $(printf '%s' "$WAITING" | grep -c . || true), of these docker's own (they restart every program): $(printf '%s\n' "$WAITING" | grep -Ec '^(docker|containerd)' || true)"
+    echo "Machine: looked only. Nothing changed." ;;
   result)
     echo "Image now : $IMAGE"; cat "$DIR/kleegr-watch.log" 2>/dev/null || true
     if pgrep -f "$DIR/kleegr-watch.sh" >/dev/null; then echo "Still watching."; fi ;;
-  *) echo "Use: check, inspect, look, links, go, result, switch or undo"; exit 1 ;;
+  *) echo "Use: check, inspect, look, machine, links, go, result, switch or undo"; exit 1 ;;
 esac
