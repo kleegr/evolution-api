@@ -1,4 +1,4 @@
-import { proto } from 'baileys';
+import { areJidsSameUser, proto } from 'baileys';
 
 /**
  * Kleegr: what a device gets that couldn't read a message of ours and asks for it again. It is mostly
@@ -10,14 +10,62 @@ import { proto } from 'baileys';
  * - A row isn't quite what went out: a quote or a tag stands beside the words, and keys can be plain JSON.
  *   `fromRow` puts it back together. A message that was deleted for everyone isn't sent again.
  * - What we don't have isn't sent. An empty message helps nobody.
+ * - Whoever asks only names a message, and Baileys looks no further. So `sendAgain` does: it must be one of
+ *   ours (or somebody could have their own words sent out in our name), from the chat that asks, and an
+ *   edit of a message that is gone since is gone too.
  */
 export const KEPT_SECONDS = 30 * 24 * 60 * 60; // as long as WhatsApp itself holds a message for a phone that is off
 
 export const keptKey = (instanceId: string, id: string) => `send_again:${instanceId}:${id}`;
 
+const changeIn = (message?: proto.IMessage | null) =>
+  message?.protocolMessage ?? message?.editedMessage?.message?.protocolMessage;
+
+export interface Sent {
+  row: (id: string) => Promise<any>;
+  sealed: (id: string) => Promise<unknown>;
+  /** The number behind a hidden id, if we know it. */
+  numberOf: (lid: string) => Promise<string | null | undefined>;
+}
+
+/** What goes out again to the chat that asks, or nothing. */
+export async function sendAgain(asked: proto.IMessageKey, sent: Sent): Promise<proto.IMessage | undefined> {
+  const row = await sent.row(asked.id);
+  if (row?.message) {
+    return row.key?.fromMe === true && (await sameChat(asked.remoteJid, row.key, sent)) ? fromRow(row) : undefined;
+  }
+  const message = kept(await sent.sealed(asked.id));
+  const change = changeIn(message);
+  if (!change?.key || !(await sameChat(asked.remoteJid, change.key, sent))) return undefined;
+  if (change.type === proto.Message.ProtocolMessage.Type.MESSAGE_EDIT) {
+    const about = await sent.row(change.key.id);
+    if (!about?.message || about.key?.deleted) return undefined;
+  }
+  return message;
+}
+
+/** One person can ask by number or by hidden id. Only a chat that is surely another one is turned away. */
+async function sameChat(asked: string | null | undefined, key: any, sent: Sent): Promise<boolean> {
+  if (!asked) return false;
+  const person = (jid: string) => /@(s\.whatsapp\.net|c\.us|lid|hosted|hosted\.lid)$/.test(jid);
+  const hidden = (jid: string) => jid.endsWith('lid');
+  const number = async (jid: string) => (hidden(jid) && (await sent.numberOf(jid))) || jid;
+  const from = await number(asked);
+  for (const jid of [key.remoteJid, key.remoteJidAlt]) {
+    if (typeof jid !== 'string' || !jid) continue;
+    if (!person(asked) || !person(jid)) {
+      if (asked === jid) return true;
+      continue;
+    }
+    const to = await number(jid);
+    if (areJidsSameUser(from, to) || areJidsSameUser(asked, jid) || hidden(from) !== hidden(to)) return true;
+  }
+  return false;
+}
+
 /** An edit or a delete for everyone, sealed; null for everything that has a row of its own. */
 export function keep(message?: proto.IMessage | null): string | null {
-  const change = message?.protocolMessage ?? message?.editedMessage?.message?.protocolMessage;
+  const change = changeIn(message);
   const { REVOKE, MESSAGE_EDIT } = proto.Message.ProtocolMessage.Type;
   if (!change?.key?.id || ![REVOKE, MESSAGE_EDIT].includes(change.type)) return null;
   return Buffer.from(proto.Message.encode(message).finish()).toString('base64');

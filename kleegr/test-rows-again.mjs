@@ -10,7 +10,7 @@ const root = path.resolve(process.argv[2] || '.');
 const lib = pathToFileURL(createRequire(root + '/x.js').resolve('baileys')).href, { proto } = await import(lib);
 const ts = createRequire(path.resolve(process.argv[3] || root) + '/x.js')('typescript');
 const code = ts.transpileModule(readFileSync(new URL('../src/api/integrations/channel/whatsapp/kleegrSendAgain.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { fromRow, keep, kept } = await import('data:text/javascript,' + encodeURIComponent(code.replace("'baileys'", `'${lib}'`)));
+const { fromRow, keep, kept, sendAgain } = await import('data:text/javascript,' + encodeURIComponent(code.replace("'baileys'", `'${lib}'`)));
 const { Type } = proto.Message.ProtocolMessage;
 const wire = (m) => proto.Message.decode(proto.Message.encode(m).finish()); // as the other side opens it
 const written = (x) => JSON.parse(JSON.stringify(x)); // as a row keeps it
@@ -49,4 +49,20 @@ for (const m of [edit, { protocolMessage: { key, type: Type.REVOKE } }]) {
 }
 for (const m of [undefined, null, {}, { conversation: 'hi' }, photo, { protocolMessage: { type: Type.EPHEMERAL_SETTING, key } }]) assert.equal(keep(m), null);
 for (const nothing of [null, undefined, '', 5]) assert.equal(kept(nothing), undefined);
-console.log('PASS: a message that is asked for again goes out as it was, and nothing else does');
+
+// Who asks, and for what. Rows and sealed ones by id; one hidden id we know the number of, one we don't.
+const A = '15550000009@s.whatsapp.net', B = '15550000008@s.whatsapp.net', GROUP = '1203@g.us';
+const ours = (id, remoteJid, more) => ({ key: { id, remoteJid, fromMe: true, ...more }, message: { conversation: id } });
+const rows = { WORDS: ours('WORDS', A), HIDDEN: ours('HIDDEN', '777@lid', { remoteJidAlt: A }), GROUP: ours('GROUP', GROUP), STATUS: ours('STATUS', 'status@broadcast'), THEIRS: { key: { id: 'THEIRS', remoteJid: A, fromMe: false }, message: { conversation: 'not ours' } }, THEIRSG: { key: { id: 'THEIRSG', remoteJid: GROUP, participant: A, fromMe: false }, message: { conversation: 'not ours' } }, MARKED: ours('MARKED', A, { deleted: true }) };
+const change = (type, id, remoteJid) => keep({ protocolMessage: { key: { id, remoteJid, fromMe: true }, type, ...(type === Type.MESSAGE_EDIT && { editedMessage: { conversation: 'new' } }) } });
+const sealedOnes = { EDIT: change(Type.MESSAGE_EDIT, 'WORDS', A), EDITGONE: change(Type.MESSAGE_EDIT, 'NOROW', A), EDITMARKED: change(Type.MESSAGE_EDIT, 'MARKED', A), GONE: change(Type.REVOKE, 'NOROW', A), GONEG: change(Type.REVOKE, 'NOROW', GROUP) };
+const known = { row: async (id) => rows[id], sealed: async (id) => sealedOnes[id], numberOf: async (lid) => (lid.startsWith('777') ? '15550000009:0@s.whatsapp.net' : lid.startsWith('888') ? B : null) };
+const answered = async (id, remoteJid) => !!(await sendAgain({ id, remoteJid }, known));
+for (const id of ['WORDS', 'HIDDEN', 'EDIT', 'GONE']) {
+  for (const who of [A, '777@lid', '999@lid']) assert.equal(await answered(id, who), true, `${id} for ${who}`); // 999: we can't tell, so as before
+  for (const who of [B, '888@lid', GROUP, 'status@broadcast', undefined]) assert.equal(await answered(id, who), false, `${id} not for ${who}`);
+}
+for (const id of ['GROUP', 'GONEG']) for (const [who, yes] of [[GROUP, true], ['1204@g.us', false], [A, false]]) assert.equal(await answered(id, who), yes, `${id} ${who}`);
+assert.equal(await answered('STATUS', 'status@broadcast'), true);
+for (const [id, who] of [['THEIRS', A], ['THEIRSG', GROUP], ['MARKED', A], ['EDITGONE', A], ['EDITMARKED', A], ['NEVER', A]]) assert.equal(await answered(id, who), false, id);
+console.log('PASS: a message that is asked for again goes out as it was, to the chat it was for, and nothing else does');

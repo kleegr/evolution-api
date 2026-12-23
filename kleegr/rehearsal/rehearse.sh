@@ -146,9 +146,15 @@ reply | first: "All of us" quoting "Come at 3" | again: "All of us" quoting "Com
 edit | first: edit of the words: @15550000008 at 4 with a tag mark 1 | again: edit of the words: @15550000008 at 4 with a tag mark 1
 gone | first: delete of the wrong one mark 7 | again: delete of the wrong one mark 7
 wrong | first: "Wrong chat" | again: nothing came
+edit, asked from the hidden id | edit of the words: @15550000008 at 4 with a tag mark 1
+words, asked by somebody else | nothing came
+edit, asked by somebody else | nothing came
+gone, asked by somebody else | nothing came
+edit of a deleted one | nothing came
+their own message | nothing came
 END
 sql "select message->>'conversation', message->'extendedTextMessage' is null from \"Message\" where message->>'conversation' like '%at 4' order by 1"
-ok "after: each comes again as it was, an edit keeps its tag, and what was deleted stays away"
+ok "after: each comes again as it was, an edit keeps its tag, what was deleted stays away, and nobody gets what wasn't sent to them"
 fi
 
 if part restart; then

@@ -157,7 +157,7 @@ import { v4 } from 'uuid';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { Arrivals, countArrivals } from './kleegrArrivals';
 import { kleegrEditTags } from './kleegrEditTags';
-import { fromRow, keep, kept, KEPT_SECONDS, keptKey } from './kleegrSendAgain';
+import { keep, KEPT_SECONDS, keptKey, sendAgain } from './kleegrSendAgain';
 import { attachKleegrCalls, detachKleegrCalls } from './voiceCalls/kleegrCalls';
 import { useVoiceCallsBaileys } from './voiceCalls/useVoiceCallsBaileys';
 
@@ -533,9 +533,11 @@ export class BaileysStartupService extends ChannelStartupService {
   /** Kleegr: a device asks for a message of ours again, see kleegrSendAgain. Nothing is sent when we don't have it. */
   private async messageToSendAgain(key: proto.IMessageKey): Promise<proto.IMessage | undefined> {
     try {
-      const row: any = await this.getMessage(key, true);
-      if (row?.message) return fromRow(row);
-      return kept(await this.baileysCache.get(keptKey(this.instanceId, key.id)));
+      return await sendAgain(key, {
+        row: (id) => this.getMessage({ id }, true),
+        sealed: (id) => this.baileysCache.get(keptKey(this.instanceId, id)),
+        numberOf: (lid) => this.client.signalRepository.lidMapping.getPNForLID(lid),
+      });
     } catch (error) {
       this.logger.error(error);
       return undefined;
